@@ -76,27 +76,42 @@
 /* ---------- 2. Semantic tokens: light ---------- */
 :root {
   color-scheme: light;
+  /* Colour preferences (Profile → Settings). core.js sets the --pal-* values from the approved
+     palette; when a value is unset the token falls back to the default Canopy & Ember colour. */
   /* surfaces */
-  --bg: var(--mist-50);
+  --bg: var(--pal-bg, var(--mist-50));
   --surface: var(--mist-0);
   --surface-2: var(--mist-25);
-  --sunk: var(--mist-50);
+  --sunk: var(--pal-bg, var(--mist-50));
   --raised: var(--mist-0);
   --overlay: var(--mist-0);
-  --inverse: var(--canopy-950);
-  --on-inverse: #eef5f1;
-  --plate: var(--canopy-900);
-  --on-plate: #e3efe9;
-  --on-plate-2: #9fbdb1;
+  --inverse: var(--pal-banner, var(--canopy-950));
+  --on-inverse: var(--pal-on-banner, #eef5f1);
+  /* banner: the dark brand plates (sidebar header, sign-in panel, profile avatar), toasts and tooltips */
+  --plate: var(--pal-banner, var(--canopy-900));
+  --on-plate: var(--pal-on-banner, #e3efe9);
+  --on-plate-2: var(--pal-on-banner-2, #9fbdb1);
+  --plate-mark: var(--pal-banner-mark, var(--canopy-700));
+  --plate-signal: var(--pal-hl, var(--ember-400));
+  /* buttons: primary fill, secondary outline, ghost text, and button-like toggles */
+  --btn: var(--pal-btn, var(--primary));
+  --btn-hover: var(--pal-btn-hover, var(--primary-hover));
+  --btn-press: var(--pal-btn-press, var(--primary-press));
+  --on-btn: var(--pal-on-btn, var(--on-primary));
+  --btn-ink: var(--pal-btn-ink-l, var(--primary-text));
+  --btn-soft: var(--pal-btn-soft-l, var(--primary-soft));
+  --btn-s-bd: var(--pal-btn, var(--line-strong));
+  --btn-s-hover: var(--pal-btn-soft-l, var(--surface-2));
   /* lines */
   --line: var(--mist-200);
   --line-soft: var(--mist-100);
   --line-strong: var(--mist-300);
   --line-input: #879590;
   /* text */
-  --text: var(--mist-900);
-  --text-2: var(--mist-600);
-  --text-3: var(--mist-500);
+  /* text: Profile → Settings → Text (per theme); unset = the design default */
+  --text: var(--pal-t1-l, var(--mist-900));
+  --text-2: var(--pal-t2-l, var(--mist-600));
+  --text-3: var(--pal-t3-l, var(--mist-500));
   --text-dis: var(--mist-400);
   /* brand */
   --primary: var(--canopy-600);
@@ -107,10 +122,12 @@
   --primary-soft-2: var(--canopy-100);
   --primary-text: var(--canopy-700);
   --link: var(--canopy-600);
-  --signal: var(--ember-500);
-  --signal-text: var(--ember-700);
-  --signal-soft: var(--ember-50);
-  --focus: var(--ember-600);
+  /* highlight: active markers, counts, badges, current step, keyboard focus */
+  --signal: var(--pal-hl, var(--ember-500));
+  --on-signal: var(--pal-on-hl, #ffffff);
+  --signal-text: var(--pal-hl-ink-l, var(--ember-700));
+  --signal-soft: var(--pal-hl-soft-l, var(--ember-50));
+  --focus: var(--pal-hl-focus-l, var(--ember-600));
   --select: rgba(31, 100, 80, 0.14);
   --scrim: rgba(11, 33, 27, 0.52);
   /* meaning: fg (text/icon), bg (tint), bd (border), solid */
@@ -160,16 +177,16 @@
     --overlay: #1d2924;
     --inverse: #e3efe9;
     --on-inverse: #0b211b;
-    --plate: #0f241d;
-    --on-plate: #e3efe9;
-    --on-plate-2: #8fb1a4;
+    --plate: var(--pal-banner, #0f241d);
+    --on-plate: var(--pal-on-banner, #e3efe9);
+    --on-plate-2: var(--pal-on-banner-2, #8fb1a4);
     --line: #26332d;
     --line-soft: #1d2924;
     --line-strong: #364740;
     --line-input: #5f716a;
-    --text: #e6ede9;
-    --text-2: #a9b7b0;
-    --text-3: #879690;
+    --text: var(--pal-t1-d, #e6ede9);
+    --text-2: var(--pal-t2-d, #a9b7b0);
+    --text-3: var(--pal-t3-d, #879690);
     --text-dis: #5c6b64;
     --primary: #45a585;
     --primary-hover: #5bb797;
@@ -179,10 +196,13 @@
     --primary-soft-2: rgba(69, 165, 133, 0.2);
     --primary-text: #7fcbb0;
     --link: #7fcbb0;
-    --signal: #f26b3d;
-    --signal-text: #f8a27f;
-    --signal-soft: rgba(242, 107, 61, 0.14);
-    --focus: #f57d52;
+    --signal: var(--pal-hl, #f26b3d);
+    --signal-text: var(--pal-hl-ink-d, #f8a27f);
+    --signal-soft: var(--pal-hl-soft-d, rgba(242, 107, 61, 0.14));
+    --focus: var(--pal-hl-focus-d, #f57d52);
+    --btn-ink: var(--pal-btn-ink-d, var(--primary-text));
+    --btn-soft: var(--pal-btn-soft-d, var(--primary-soft));
+    --btn-s-hover: var(--pal-btn-soft-d, var(--surface-2));
     --select: rgba(69, 165, 133, 0.22);
     --scrim: rgba(3, 8, 6, 0.66);
     --ok: #8fcf6c;
@@ -225,16 +245,16 @@
   --overlay: #1d2924;
   --inverse: #e3efe9;
   --on-inverse: #0b211b;
-  --plate: #0f241d;
-  --on-plate: #e3efe9;
-  --on-plate-2: #8fb1a4;
+  --plate: var(--pal-banner, #0f241d);
+  --on-plate: var(--pal-on-banner, #e3efe9);
+  --on-plate-2: var(--pal-on-banner-2, #8fb1a4);
   --line: #26332d;
   --line-soft: #1d2924;
   --line-strong: #364740;
   --line-input: #5f716a;
-  --text: #e6ede9;
-  --text-2: #a9b7b0;
-  --text-3: #879690;
+  --text: var(--pal-t1-d, #e6ede9);
+  --text-2: var(--pal-t2-d, #a9b7b0);
+  --text-3: var(--pal-t3-d, #879690);
   --text-dis: #5c6b64;
   --primary: #45a585;
   --primary-hover: #5bb797;
@@ -244,10 +264,13 @@
   --primary-soft-2: rgba(69, 165, 133, 0.2);
   --primary-text: #7fcbb0;
   --link: #7fcbb0;
-  --signal: #f26b3d;
-  --signal-text: #f8a27f;
-  --signal-soft: rgba(242, 107, 61, 0.14);
-  --focus: #f57d52;
+  --signal: var(--pal-hl, #f26b3d);
+  --signal-text: var(--pal-hl-ink-d, #f8a27f);
+  --signal-soft: var(--pal-hl-soft-d, rgba(242, 107, 61, 0.14));
+  --focus: var(--pal-hl-focus-d, #f57d52);
+  --btn-ink: var(--pal-btn-ink-d, var(--primary-text));
+  --btn-soft: var(--pal-btn-soft-d, var(--primary-soft));
+  --btn-s-hover: var(--pal-btn-soft-d, var(--surface-2));
   --select: rgba(69, 165, 133, 0.22);
   --scrim: rgba(3, 8, 6, 0.66);
   --ok: #8fcf6c;
@@ -657,8 +680,8 @@ code,
   border-radius: var(--r-plume);
   display: grid;
   place-items: center;
-  background: var(--canopy-700);
-  color: var(--ember-400);
+  background: var(--plate-mark);
+  color: var(--plate-signal);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 .wm {
@@ -700,14 +723,14 @@ code,
   border-color: rgba(255, 255, 255, 0.18);
 }
 .side-user:focus-visible {
-  outline: 2px solid var(--ember-400);
+  outline: 2px solid var(--plate-signal);
   outline-offset: 1px;
 }
 .side-user .side-av {
   flex: none;
   width: 32px;
   height: 32px;
-  background: var(--canopy-700);
+  background: var(--plate-mark);
   color: var(--on-plate);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
@@ -1042,7 +1065,7 @@ button.nav {
   padding: 0 4px;
   border-radius: var(--r-full);
   background: var(--signal);
-  color: #fff;
+  color: var(--on-signal);
   font-size: 10.5px;
   font-weight: 800;
   display: grid;
@@ -1407,31 +1430,31 @@ button.nav {
   white-space: nowrap;
 }
 .btn-p {
-  background: var(--primary);
-  color: var(--on-primary);
+  background: var(--btn);
+  color: var(--on-btn);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--sh-1);
 }
 .btn-p:hover {
-  background: var(--primary-hover);
+  background: var(--btn-hover);
 }
 .btn-p:active {
-  background: var(--primary-press);
+  background: var(--btn-press);
 }
 .btn-s {
   background: var(--surface);
   color: var(--text);
-  border-color: var(--line-strong);
+  border-color: var(--btn-s-bd);
 }
 .btn-s:hover {
-  background: var(--surface-2);
-  border-color: var(--text-3);
+  background: var(--btn-s-hover);
+  border-color: var(--pal-btn, var(--text-3));
 }
 .btn-g {
   background: none;
-  color: var(--primary-text);
+  color: var(--btn-ink);
 }
 .btn-g:hover {
-  background: var(--primary-soft);
+  background: var(--btn-soft);
 }
 .btn-d {
   background: var(--bad-bg);
@@ -2484,7 +2507,7 @@ select.input {
   padding: 1px 8px;
   border-radius: var(--r-sm);
   background: var(--signal);
-  color: #fff;
+  color: var(--on-signal);
   font-size: 11px;
   font-weight: 800;
 }
@@ -2959,6 +2982,9 @@ select.input {
   color: var(--on-inverse);
   margin-left: auto;
 }
+.dv-bulk .btn-g:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
 /* list layout: purpose-built rows */
 .dv-list {
   list-style: none;
@@ -3235,9 +3261,9 @@ select.input {
 }
 /* current page: filled canopy plus underline marker — not colour alone */
 .dv-num.on {
-  background: var(--primary);
-  color: var(--on-primary);
-  border-color: var(--primary);
+  background: var(--btn);
+  color: var(--on-btn);
+  border-color: var(--btn);
   box-shadow: inset 0 -3px 0 var(--signal);
 }
 .dv-gap {

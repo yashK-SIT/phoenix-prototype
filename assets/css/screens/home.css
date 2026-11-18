@@ -2051,3 +2051,210 @@ button.pw-pick-i:hover {
 .hm-layer:first-of-type {
   margin-top: 0;
 }
+
+/* ==========================================================================
+   Profile → Settings: colour preferences (one swatch per area, approved palette only)
+   ========================================================================== */
+.pal-sets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-6);
+}
+.pal-set {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.pal-lg {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px var(--s-3);
+  padding: 0;
+  font-family: var(--font-head);
+  font-weight: 700;
+  font-size: var(--fs-h3);
+}
+.pal-lg .cap {
+  font-family: var(--font);
+  font-weight: 400;
+}
+.pal-set > .cap {
+  margin: 2px 0 var(--s-3);
+}
+.pal-opts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: var(--s-3);
+}
+.pal-sw {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  min-width: 0;
+}
+.pal-chip {
+  display: grid;
+  place-items: center;
+  height: 52px;
+  border-radius: var(--r-md);
+  /* hairline so the pale background swatches stay visible on a white card */
+  box-shadow: inset 0 0 0 1px rgba(20, 27, 23, 0.14);
+  transition: box-shadow var(--t-fast);
+}
+.pal-chip svg {
+  opacity: 0;
+}
+.pal-nm {
+  display: flex;
+  flex-direction: column;
+  font-size: var(--fs-sm);
+  line-height: 1.25;
+  color: var(--text-2);
+}
+.pal-nm small {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.pal-sw:hover .pal-chip {
+  box-shadow: inset 0 0 0 1px rgba(20, 27, 23, 0.14), 0 0 0 2px var(--surface), 0 0 0 3px var(--line-strong);
+}
+/* selected: ring + tick + bold name — never colour alone */
+.pal-sw input:checked + .pal-chip {
+  box-shadow: inset 0 0 0 1px rgba(20, 27, 23, 0.14), 0 0 0 2px var(--surface), 0 0 0 4px var(--text);
+}
+.pal-sw input:checked + .pal-chip svg {
+  opacity: 1;
+}
+.pal-sw input:checked ~ .pal-nm {
+  color: var(--text);
+  font-weight: 700;
+}
+.pal-sw input:focus-visible + .pal-chip {
+  outline: 2px solid var(--focus);
+  outline-offset: 5px;
+}
+/* preview: built from the live tokens */
+.pal-prev-card {
+  position: sticky;
+  top: calc(var(--top-h) + var(--s-4));
+}
+.pal-prev {
+  margin-top: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.pal-prev-ban {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: var(--s-3) var(--s-4);
+  background: var(--plate);
+  color: var(--on-plate);
+}
+.pal-prev-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  background: var(--bg);
+}
+.pal-prev-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.pal-prev-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+.pal-prev-btns .btn {
+  cursor: default;
+}
+.pal-prev-panel {
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+@media (max-width: 1023px) {
+  .pal-prev-card {
+    position: static;
+  }
+}
+
+/* text on a filled area: nested group of live 'Aa' samples */
+.pal-sub {
+  margin: var(--s-4) 0 0;
+  padding: var(--s-4) 0 0;
+  border: 0;
+  border-top: 1px dashed var(--line);
+  min-width: 0;
+}
+.pal-lg-sub {
+  font-family: var(--font);
+  font-size: var(--fs-body);
+}
+.pal-tx {
+  gap: 2px;
+  grid-auto-flow: column;
+  height: 44px;
+  font-family: var(--font-head);
+  font-size: 18px;
+  font-weight: 700;
+}
+.pal-tx svg {
+  display: none;
+}
+.pal-sw input:checked + .pal-tx svg {
+  display: block;
+}
+.pal-sw.is-off {
+  cursor: not-allowed;
+}
+.pal-sw.is-off .pal-chip {
+  opacity: 0.45;
+}
+.pal-sw.is-off:hover .pal-chip {
+  box-shadow: inset 0 0 0 1px rgba(20, 27, 23, 0.14);
+}
+
+/* Text section */
+.tx-bar {
+  gap: var(--s-2) var(--s-3);
+  align-items: center;
+  margin-bottom: var(--s-2);
+}
+.tx-note {
+  margin-top: var(--s-2);
+}
+.tx-set > .banner {
+  margin-top: var(--s-3);
+}
+.pal-prev-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pal-prev-t1 {
+  color: var(--text);
+  font-size: var(--fs-body);
+}
+.pal-prev-t2 {
+  color: var(--text-2);
+}
+.pal-prev-t3 {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+/* text samples sit on the page surface, so give them an edge that shows in both themes */
+.tx-set .pal-tx {
+  border: 1px solid var(--line-strong);
+}

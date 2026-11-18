@@ -1784,6 +1784,272 @@ try {
   UI.theme = "light";
 }
 applyTheme();
+// ---- colour preferences (Profile → Settings), remembered per viewer like the theme.
+// Every choice comes from the approved PHOENIX user palette (no free colour picker). "" keeps the default
+// Canopy & Ember colour. phoenix.css maps each --pal-* value onto the semantic tokens, so every screen follows.
+// Text and state colours (hover, text on light surfaces, focus ring) are derived from the chosen colour only
+// as far as WCAG 2.2 AA contrast requires.
+const PAL = [
+  {
+    k: "bg",
+    label: "Background",
+    help: "Page and section backgrounds behind cards and panels. Applies in the Light theme; the Dark theme keeps its dark surfaces for readability.",
+    def: "#f2f5f3",
+    opts: [["#F9F3EF", "Warm white"], ["#F9EFD6", "Cream"], ["#E7ECE4", "Sage mist"], ["#E1E9E7", "Sea mist"], ["#E4E8EC", "Cloud grey"]],
+  },
+  {
+    k: "btn",
+    label: "Buttons",
+    help: "Primary buttons, the outline of secondary buttons, text buttons, on/off switches, option buttons and the current page in lists.",
+    def: "#1f6450",
+    opts: [["#999A8D", "Stone"], ["#88838A", "Heather"], ["#838F7D", "Sage"], ["#747C79", "Slate"], ["#798C8E", "Steel teal"]],
+  },
+  {
+    k: "banner",
+    label: "Banner",
+    help: "The brand banner at the top of the menu, the sign-in panel, your profile badge, and dark message strips such as toasts and tooltips.",
+    def: "#0f2e25",
+    opts: [["#353C35", "Charcoal"], ["#375357", "Deep teal"], ["#324F24", "Forest"], ["#395B51", "Pine"], ["#2E5258", "Petrol"]],
+  },
+  {
+    k: "hl",
+    label: "Highlights",
+    help: "Active menu marker, counts and badges, section labels, the current step and the keyboard focus ring.",
+    def: "#ea5a2a",
+    opts: [["#F79F30", "Amber"]],
+  },
+];
+const palRGB = (x) => [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16));
+const palMix = (a, b, t) => {
+  const B2 = palRGB(b);
+  return "#" + palRGB(a).map((v, i) => Math.round(v + (B2[i] - v) * t).toString(16).padStart(2, "0")).join("");
+};
+const palLum = (x) => {
+  const [r, g, b] = palRGB(x).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const palCR = (a, b) => {
+  const x = palLum(a),
+    y = palLum(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+};
+// The colour itself, moved toward `to` in 5% steps only until it reaches `min` contrast on every surface in `on`.
+const palInk = (c, on, min, to) => {
+  for (let i = 0; i <= 20; i++) {
+    const m = palMix(c, to, i / 20);
+    if (on.every((s) => palCR(m, s) >= min)) return m;
+  }
+  return to;
+};
+// Text on a filled colour: the interface ink when it passes AA, otherwise whichever of black or white reads better.
+const palOn = (c) => {
+  const w = palCR(c, "#ffffff"),
+    d = palCR(c, "#141b17");
+  if (Math.max(w, d) >= 4.5) return w >= d ? "#ffffff" : "#141b17";
+  return palCR(c, "#000000") > w ? "#000000" : "#ffffff";
+};
+// ---- text colours (Profile → Settings → Text): Primary, Secondary and Muted text, set separately for the
+// Light ("l") and Dark ("d") themes. Separate from the four area colours above, which they never change.
+// Options are the interface's own neutrals plus the palette swatches that read as text in that theme: the dark
+// Banner colours on light surfaces, the light Background colours on dark surfaces. A colour is offered only
+// where it reaches AA (4.5:1) on every surface that text sits on in that theme.
+const TX_ROLES = [
+  { r: "t1", label: "Primary text", help: "Headings, body copy, form values and table content.", def: { l: "#141b17", d: "#e6ede9" } },
+  { r: "t2", label: "Secondary text", help: "Descriptions, supporting copy and labels beside values.", def: { l: "#4c5953", d: "#a9b7b0" } },
+  { r: "t3", label: "Muted text", help: "Captions, timestamps, metadata and hints.", def: { l: "#5f6d66", d: "#879690" } },
+];
+const TX_NEUTRAL = {
+  l: [["#141b17", "Ink"], ["#36423c", "Graphite"], ["#4c5953", "Slate grey"], ["#5f6d66", "Stone grey"]],
+  d: [["#e6ede9", "Mist white"], ["#a9b7b0", "Mist grey"], ["#879690", "Fog grey"]],
+};
+const TX_OPTS = {
+  l: [...TX_NEUTRAL.l, ...PAL.find((x) => x.k === "banner").opts],
+  d: [...TX_NEUTRAL.d, ...PAL.find((x) => x.k === "bg").opts],
+};
+const TX_THEME = { l: "Light", d: "Dark" };
+// Surfaces text sits on: page background (the chosen one in Light), cards, panels, raised and overlay surfaces.
+const txSurfaces = (t, p = UI.pal) => (t === "l" ? ["#ffffff", "#f8faf9", p.bg || "#f2f5f3"] : ["#0c1210", "#121a17", "#151e1a", "#18221e", "#1d2924"]);
+const txCR = (t, c, p = UI.pal) => Math.min(...txSurfaces(t, p).map((s) => palCR(c, s)));
+const txOk = (t, c, p = UI.pal) => TX_OPTS[t].some(([x]) => x === c) && txCR(t, c, p) >= 4.5;
+// Automatic: the design's own colour for the role, or — when the chosen background pushes it below AA — the
+// nearest neutral that still passes (the passing one with the least contrast, so the hierarchy is kept).
+const txAuto = (t, R, p = UI.pal) => {
+  if (txCR(t, R.def[t], p) >= 4.5) return R.def[t];
+  const ok = TX_NEUTRAL[t].filter(([c]) => txCR(t, c, p) >= 4.5).sort((a, b) => txCR(t, a[0], p) - txCR(t, b[0], p));
+  return ok.length ? ok[0][0] : TX_NEUTRAL[t][0][0];
+};
+const txEff = (t, R, p = UI.pal) => p[R.r + "-" + t] || txAuto(t, R, p);
+// Suggested set for a theme, matched to the chosen area colours: Light — ink headings, Banner-tinted secondary
+// text; Dark — Background-tinted primary text. Each falls back to Automatic when it would not pass.
+const txSuggest = (t, p = UI.pal) => {
+  const pick = (c, R) => (c && txOk(t, c, p) ? c : txAuto(t, R, p));
+  const [R1, R2, R3] = TX_ROLES;
+  return t === "l"
+    ? { t1: pick("#141b17", R1), t2: pick(p.banner, R2), t3: txAuto(t, R3, p) }
+    : { t1: pick(p.bg, R1), t2: txAuto(t, R2, p), t3: txAuto(t, R3, p) };
+};
+// Drops any text choice that no longer passes (for example after a new background); returns what was reset.
+const txClean = () => {
+  const out = [];
+  TX_ROLES.forEach((R) =>
+    ["l", "d"].forEach((t) => {
+      const k = R.r + "-" + t;
+      if (UI.pal[k] && !txOk(t, UI.pal[k])) {
+        delete UI.pal[k];
+        out.push(R.label + " (" + TX_THEME[t] + " theme)");
+      }
+    }),
+  );
+  return out;
+};
+const TX_VARS = TX_ROLES.flatMap((R) => [R.r + "-l", R.r + "-d"]);
+const PAL_VARS = ["bg", "btn", "on-btn", "btn-hover", "btn-press", "btn-ink-l", "btn-ink-d", "btn-soft-l", "btn-soft-d", "banner", "on-banner", "on-banner-2", "banner-mark", "hl", "on-hl", "hl-soft-l", "hl-soft-d", "hl-ink-l", "hl-ink-d", "hl-focus-l", "hl-focus-d", ...TX_VARS];
+const applyPalette = () => {
+  const p = UI.pal || {},
+    v = {};
+  const light = p.bg || "#f2f5f3"; // the darkest light-theme surface text has to sit on
+  const darkS = "#1d2924"; // the lightest dark-theme surface
+  if (p.bg) v.bg = p.bg;
+  if (p.btn) {
+    const on = palOn(p.btn),
+      away = on === "#ffffff" ? "#000000" : "#ffffff"; // hover and press move away from the text colour
+    const softL = palMix(p.btn, "#ffffff", 0.84),
+      softD = palMix(p.btn, "#121a17", 0.78);
+    Object.assign(v, {
+      btn: p.btn,
+      "on-btn": on,
+      "btn-hover": palMix(p.btn, away, 0.14),
+      "btn-press": palMix(p.btn, away, 0.26),
+      "btn-soft-l": softL,
+      "btn-soft-d": softD,
+      "btn-ink-l": palInk(p.btn, ["#ffffff", light, softL], 4.5, "#000000"),
+      "btn-ink-d": palInk(p.btn, [darkS, softD], 4.5, "#ffffff"),
+    });
+  }
+  if (p.banner) {
+    const on = palCR(p.banner, "#e3efe9") >= 4.5 ? "#e3efe9" : "#ffffff";
+    let on2 = on;
+    for (let i = 7; i >= 0; i--) {
+      const m = palMix(on, p.banner, i / 20);
+      if (palCR(m, p.banner) >= 4.5) {
+        on2 = m;
+        break;
+      }
+    }
+    Object.assign(v, { banner: p.banner, "on-banner": on, "on-banner-2": on2, "banner-mark": palMix(p.banner, "#ffffff", 0.12) });
+  }
+  if (p.hl) {
+    const softL = palMix(p.hl, "#ffffff", 0.86),
+      softD = palMix(p.hl, "#121a17", 0.84);
+    Object.assign(v, {
+      hl: p.hl,
+      "on-hl": palOn(p.hl),
+      "hl-soft-l": softL,
+      "hl-soft-d": softD,
+      "hl-ink-l": palInk(p.hl, ["#ffffff", light, softL], 4.5, "#000000"),
+      "hl-ink-d": palInk(p.hl, [darkS, softD], 4.5, "#ffffff"),
+      "hl-focus-l": palInk(p.hl, ["#ffffff", light], 3, "#000000"),
+      "hl-focus-d": palInk(p.hl, [darkS], 3, "#ffffff"),
+    });
+  }
+  // text: only written when it differs from the design default, so an untouched profile changes nothing
+  ["l", "d"].forEach((t) =>
+    TX_ROLES.forEach((R) => {
+      const c = txEff(t, R, p);
+      if (c !== R.def[t]) v[R.r + "-" + t] = c;
+    }),
+  );
+  const st = document.documentElement.style;
+  PAL_VARS.forEach((k) => (v[k] ? st.setProperty("--pal-" + k, v[k]) : st.removeProperty("--pal-" + k)));
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", p.banner || "#0f2e25");
+};
+const palSave = () => {
+  try {
+    localStorage.setItem("phx-palette", JSON.stringify(UI.pal));
+  } catch (e) {}
+};
+// Called by the swatch radios (data-ch). Anything outside the approved palette is ignored.
+A.setPal = (d) => {
+  const p = PAL.find((x) => x.k === d.k);
+  if (!p || (d.v && !p.opts.some(([c]) => c === d.v))) return;
+  if (d.v) UI.pal[d.k] = d.v;
+  else delete UI.pal[d.k];
+  // a new background can push a chosen text colour below AA: that text goes back to Automatic, and we say so
+  const dropped = d.k === "bg" ? txClean() : [];
+  palSave();
+  applyPalette();
+  if (dropped.length) {
+    toast(dropped.join(", ") + " set back to Automatic: the chosen colour is below AA contrast on the new background.", "warn");
+    render();
+    setTimeout(() => document.querySelector(`input[name="pal-${d.k}"][value="${d.v || ""}"]`)?.focus(), 0);
+    return;
+  }
+  // the Text section's samples and ratios depend on the background, so refresh them (focus kept on the swatch)
+  if (d.k === "bg" && document.querySelector(".tx-set")) {
+    render();
+    setTimeout(() => document.querySelector(`input[name="pal-${d.k}"][value="${d.v || ""}"]`)?.focus(), 0);
+    return;
+  }
+  // update the readout in place so keyboard focus stays on the swatch
+  const out = document.getElementById("pal-cur-" + d.k);
+  if (out) out.textContent = d.v ? (p.opts.find(([c]) => c === d.v) || [])[1] + " · " + d.v : "Default";
+  const rs = document.getElementById("pal-reset");
+  if (rs) rs.disabled = !Object.keys(UI.pal).length;
+};
+A.palReset = () => {
+  UI.pal = {};
+  palSave();
+  applyPalette();
+  toast("Colours reset to the PHOENIX defaults.");
+  render();
+  setTimeout(() => document.querySelector('.pal-set input[type="radio"]')?.focus(), 0);
+};
+// Text radios (data-ch): k is "<role>-<theme>", e.g. "t2-d". Only listed colours that pass AA are accepted.
+A.setTx = (d) => {
+  const [r, t] = String(d.k).split("-");
+  if (!TX_ROLES.some((R) => R.r === r) || !TX_OPTS[t]) return;
+  if (d.v) {
+    if (!txOk(t, d.v)) return;
+    UI.pal[d.k] = d.v;
+  } else delete UI.pal[d.k];
+  palSave();
+  applyPalette();
+  render();
+  setTimeout(() => document.querySelector(`input[name="pal-${d.k}"][value="${d.v || ""}"]`)?.focus(), 0);
+};
+// Which theme's text colours the Text section is editing (not saved; opens on the theme in use).
+A.txTheme = (d) => {
+  UI.palTxT = d.v === "d" ? "d" : "l";
+  render();
+  setTimeout(() => document.querySelector(`.tx-seg button[data-v="${UI.palTxT}"]`)?.focus(), 0);
+};
+// Apply the suggested set for one theme. A suggestion equal to Automatic is stored as Automatic so it keeps adapting.
+A.txSuggest = (d) => {
+  const t = d.t === "d" ? "d" : "l",
+    s = txSuggest(t);
+  TX_ROLES.forEach((R) => {
+    const k = R.r + "-" + t;
+    if (s[R.r] === txAuto(t, R)) delete UI.pal[k];
+    else UI.pal[k] = s[R.r];
+  });
+  palSave();
+  applyPalette();
+  toast("Suggested text colours applied for the " + TX_THEME[t] + " theme.");
+  render();
+  setTimeout(() => document.querySelector(".tx-suggest")?.focus(), 0);
+};
+UI.pal = {};
+try {
+  const s = JSON.parse(localStorage.getItem("phx-palette") || "{}") || {};
+  PAL.forEach((p) => {
+    if (p.opts.some(([c]) => c === s[p.k])) UI.pal[p.k] = s[p.k];
+  });
+  TX_VARS.forEach((k) => {
+    if (typeof s[k] === "string") UI.pal[k] = s[k];
+  });
+  txClean();
+} catch (e) {}
+applyPalette();
 A.go = (d) => {
   const p = { ...d };
   delete p.a;

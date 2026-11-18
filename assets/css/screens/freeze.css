@@ -122,12 +122,12 @@
 }
 .cons-opt:hover span { background: var(--surface-2); color: var(--text); }
 .cons-opt input:checked + span {
-  background: var(--primary);
-  color: var(--on-primary);
+  background: var(--btn);
+  color: var(--on-btn);
 }
 .cons-opt input:checked + span:hover {
-  background: var(--primary);
-  color: var(--on-primary);
+  background: var(--btn);
+  color: var(--on-btn);
 }
 .cons-opt input:focus-visible + span {
   outline: 2px solid var(--focus);

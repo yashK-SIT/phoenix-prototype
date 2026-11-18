@@ -554,19 +554,19 @@ div.adm-id {
   transition: transform var(--t-fast) var(--ease), background var(--t-fast);
 }
 .ops-switch.on {
-  background: var(--primary);
-  border-color: var(--primary);
+  background: var(--btn);
+  border-color: var(--btn);
 }
 .ops-switch.on::after {
   transform: translateX(15px);
-  background: var(--on-primary);
+  background: var(--on-btn);
 }
 .ops-switch:hover {
   border-color: var(--text-2);
 }
 .ops-switch.on:hover {
-  background: var(--primary-hover);
-  border-color: var(--primary-hover);
+  background: var(--btn-hover);
+  border-color: var(--btn-hover);
 }
 
 /* danger zone */

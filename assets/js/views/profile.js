@@ -31,6 +31,7 @@ route("profile", "any", () => {
       ],
       ["versions", "Versions"],
       ["collab", "Collaboration history"],
+      ["settings", "Settings"],
     ],
     UI.p.tab,
   );
@@ -377,6 +378,7 @@ route("profile", "any", () => {
       "pf-dv",
     );
   }
+  if (t.cur === "settings") body = profileSettings();
   const org = me().org && S.orgs.find((o) => o.id === me().org);
   return (
     `<header class="shead-main pf-head"><span class="av lg pf-av" aria-hidden="true">${ini(pid)}</span><div class="shead-t"><p class="shead-kind">Profile</p><div class="row wrap pf-title"><h1 class="h1">${h(me().name)}</h1>${pill(ROLE[role()], "p-teal")}</div><div class="shead-meta"><span>${h(ctx().name)}</span>${org ? `<span>${h(org.name)}</span>` : ""}<span>Profile v${pr.ver}</span><span>${cl.length} claim${cl.length === 1 ? "" : "s"}</span></div><p class="pf-sub">Your versioned profile. You can correct any claim and compare versions.</p></div></header>` +
@@ -384,6 +386,66 @@ route("profile", "any", () => {
     body
   );
 });
+// Profile → Settings: one colour per area from the approved palette (PAL in core.js). A choice applies at once on
+// every page through the theme tokens and is remembered on this device; it is a display preference, not a
+// profile change, so it creates no profile version.
+function profileSettings() {
+  const sw = (p, v, name) => {
+    const hex = v || p.def;
+    const sel = (UI.pal[p.k] || "") === v;
+    return `<label class="pal-sw"><input type="radio" class="sr" name="pal-${p.k}" value="${v}" data-ch="setPal" data-k="${p.k}" data-v="${v}" aria-describedby="pal-h-${p.k}"${sel ? " checked" : ""}><span class="pal-chip" style="background:${hex};color:${palOn(hex)}" aria-hidden="true">${ic("check", 16)}</span><span class="pal-nm">${h(name)}<small class="mono">${v || "PHOENIX"}</small></span></label>`;
+  };
+  const cur = (p) => {
+    const c = UI.pal[p.k];
+    return c ? (p.opts.find(([x]) => x === c) || [])[1] + " · " + c : "Default";
+  };
+  const sets = PAL.map(
+    (p) =>
+      `<fieldset class="pal-set"><legend class="pal-lg">${p.label}<span class="cap">Selected: <b id="pal-cur-${p.k}">${h(cur(p))}</b></span></legend><p class="cap" id="pal-h-${p.k}">${p.help}</p><div class="pal-opts">${sw(p, "", "Default")}${p.opts.map(([v, n]) => sw(p, v, n)).join("")}</div></fieldset>`,
+  ).join("");
+  // Text: Primary / Secondary / Muted, per theme. Opens on the theme in use; each option is a live "Aa" sample on
+  // that theme's page background with its worst-case contrast ratio. Below AA it is shown but cannot be chosen.
+  const inUse = UI.theme === "dark" || (UI.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches) ? "d" : "l";
+  const tt = UI.palTxT || inUse;
+  const sug = txSuggest(tt);
+  const surf = tt === "l" ? UI.pal.bg || "#f2f5f3" : "#121a17";
+  const ratio = (r) => (Math.floor(r * 10) / 10).toFixed(1) + ":1";
+  const txRole = (R) => {
+    const k = R.r + "-" + tt,
+      cur = UI.pal[k] || "";
+    const auto = txAuto(tt, R);
+    const opt = (v, name) => {
+      const col = v || auto,
+        r = txCR(tt, col),
+        pass = r >= 4.5,
+        off = v && !pass;
+      const tag = v ? (v === sug[R.r] && v !== auto ? " · Suggested" : "") : auto !== R.def[tt] ? " · adjusted" : sug[R.r] === auto ? " · Suggested" : "";
+      return `<label class="pal-sw${off ? " is-off" : ""}"><input type="radio" class="sr" name="pal-${k}" value="${v}" data-ch="setTx" data-k="${k}" data-v="${v}" aria-describedby="pal-h-${k}"${cur === v ? " checked" : ""}${off ? " disabled" : ""}><span class="pal-chip pal-tx" style="background:${surf};color:${col}" aria-hidden="true">Aa${ic("check", 14)}</span><span class="pal-nm">${h(name)}<small>${ratio(r)}${pass ? "" : " · below AA"}${tag}</small></span></label>`;
+    };
+    const curName = cur ? TX_OPTS[tt].find(([c]) => c === cur)[1] : "Automatic";
+    return `<fieldset class="pal-sub"><legend class="pal-lg pal-lg-sub">${R.label}<span class="cap">Selected: <b>${h(curName)}</b></span></legend><p class="cap" id="pal-h-${k}">${R.help}${auto !== R.def[tt] ? " Automatic is darker than usual so it stays readable on your background." : ""}</p><div class="pal-opts">${opt("", "Automatic")}${TX_OPTS[tt].map(([v, n]) => opt(v, n)).join("")}</div></fieldset>`;
+  };
+  // hierarchy check: Primary should be the strongest, Muted the quietest (a note, not a block)
+  const [c1, c2, c3] = TX_ROLES.map((R) => txCR(tt, txEff(tt, R)));
+  const order = c1 + 0.05 < c2 || c2 + 0.05 < c3 ? banner("warn", "Text hierarchy is reversed", "Secondary or muted text now has more contrast than the text above it, so headings may not stand out. It stays readable; consider swapping.") : "";
+  const textSet = `<fieldset class="pal-set tx-set"><legend class="pal-lg">Text<span class="cap">Editing: <b>${TX_THEME[tt]} theme</b>${tt === inUse ? " (in use)" : ""}</span></legend><p class="cap" id="pal-h-tx">Text colours across every page, set separately for the Light and Dark themes. Suggestions match your colours above; anything below AA contrast (4.5:1) can’t be chosen.</p><div class="row wrap tx-bar"><div class="seg tx-seg" role="group" aria-label="Theme to edit">${["l", "d"].map((t) => `<button type="button" data-a="txTheme" data-v="${t}" aria-pressed="${tt === t}">${TX_THEME[t]} theme</button>`).join("")}</div><button type="button" class="btn btn-s btn-sm tx-suggest" data-a="txSuggest" data-t="${tt}">Use suggested colours</button></div>${
+    tt !== inUse ? `<p class="cap tx-note">These apply when the ${TX_THEME[tt]} theme is on (account menu → Theme). The preview shows the theme in use.</p>` : ""
+  }${order}${TX_ROLES.map(txRole).join("")}</fieldset>`;
+  const themeNote =
+    UI.theme === "dark"
+      ? banner("info", "You are using the Dark theme", "Your background colour is saved and shows in the Light theme. Buttons, banner and highlight colours apply in both themes.")
+      : UI.theme === "system"
+        ? banner("info", "Your theme follows this device", "When the device is in dark mode, the background stays dark for readability. Buttons, banner and highlight colours apply in both modes.")
+        : "";
+  // The preview uses the live tokens, so it shows exactly what every screen now uses. Decorative only.
+  const preview = `<section class="card pal-prev-card" aria-labelledby="pal-prev-t"><h2 class="h2" id="pal-prev-t">Preview</h2><p class="cap">Updates as you choose.</p><div class="pal-prev" aria-hidden="true"><div class="pal-prev-ban"><span class="mark">${MARK(16)}</span><span class="wm"><b>PHOENIX</b><span>Foundation</span></span></div><div class="pal-prev-body"><p class="over">Highlight label</p><div class="pal-prev-row"><b>Notifications</b><span class="ncount">3</span><span class="mbadge">2</span></div><div class="pal-prev-btns"><span class="btn btn-p btn-sm">Primary</span><span class="btn btn-s btn-sm">Secondary</span><span class="btn btn-g btn-sm">Text button</span></div><div class="pal-prev-panel"><b class="pal-prev-t1">Primary text</b><span class="pal-prev-t2">Secondary text explains the detail.</span><span class="pal-prev-t3">Muted text · 2 min ago</span></div></div></div></section>`;
+  return `<div class="pf-cols pal-cols"><div class="pf-main">${themeNote}${card(
+    "Colours",
+    "Choose one colour for each area, then the text colours for each theme. Changes apply straight away on every page, and are remembered on this device.",
+    `<div class="pal-sets">${sets}${textSet}</div>`,
+    `<button type="button" id="pal-reset" class="btn btn-s btn-sm" data-a="palReset"${Object.keys(UI.pal).length ? "" : " disabled"}>Reset all to default</button>`,
+  )}</div><div class="pf-rail">${preview}</div></div>`;
+}
 // Every version records what changed, who, why, and the source/provenance (x: { src, cand } links the record).
 function bumpVer(what, why, source, x) {
   const pid = myId();
