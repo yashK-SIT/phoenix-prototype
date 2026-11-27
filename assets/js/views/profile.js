@@ -903,56 +903,63 @@ route("privacy", "agreements", () => {
   if (t.cur === "consent") body = consentTab(pid);
   if (t.cur === "agr") {
     const acc = S.accepts.filter((x) => x.pid === pid);
-    const re = S.assign
-      .filter((a) => a.pid === pid)
-      .map((a) => {
-        const g = S.agreements.find(
-          (g) =>
-            g.ctx === a.ctx &&
-            g.status === "Active" &&
-            g.roles.includes(roleBase(a.role)),
-        );
-        return g && !acc.some((x) => x.ag === g.id) ? [a, g] : null;
-      })
-      .filter(Boolean);
+    // JF-14: each role assignment against the exact agreement version in force in its context
+    const mine = S.assign.filter((a) => a.pid === pid && a.status === "Active").map((a) => ({ a, st: agrState(a) })).filter((x) => x.st);
+    const due = mine.filter((x) => x.st.st !== AGR_OK);
+    const ctxN = (id) => (S.contexts.find((c) => c.id === id) || {}).name || id;
+    const how = (x) => {
+      if (x.carried) return "Carried forward from v" + ((byId("agreements", x.carried) || {}).ver || "?") + " (minor change)";
+      if (x.reaccept) return "Re-accepted after a material change";
+      return "Accepted";
+    };
     body =
-      (re.length
+      (due.length
         ? banner(
             "warn",
             "Re-acceptance required",
-            re
-              .map(
-                ([a, g]) =>
-                  h(g.type) +
-                  " v" +
-                  g.ver +
-                  " in " +
-                  h(S.contexts.find((c) => c.id === a.ctx).name),
-              )
-              .join("; ") + ". Switch to that context to review it.",
+            due.map((x) => h(x.st.g.type) + " v" + x.st.g.ver + " in " + h(ctxN(x.a.ctx)) + " (" + h(x.st.st.toLowerCase()) + ")").join("; ") +
+              ". Participation in that context is paused until you accept; your earlier acceptances stay on record." +
+              (due.some((x) => x.a.id !== S.session?.aid) ? " Switch to that context to review it." : ""),
           )
         : "") +
       card(
-        "Accepted agreements",
-        "A person may hold several active agreements, each with its own history.",
+        "Required agreements",
+        "Your status for each role against the exact version in force: Not accepted, Accepted, or Re-acceptance required after a material change.",
+        mine.length
+          ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Agreement in force</th><th>Context and role</th><th>Your status</th><th>Your last acceptance</th><th></th></tr></thead><tbody>${mine
+              .map(({ a, st }) => {
+                const last = st.cur || st.prior;
+                const lg = last && byId("agreements", last.ag);
+                const here = a.id === S.session?.aid;
+                return `<tr><td><b>${h(st.g.type)}</b> v${st.g.ver}${st.g.material ? " " + pill("Material change") : ""}<br><span class="cap">In effect since ${fmt(st.g.effective)}</span></td><td>${h(ctxN(a.ctx))}<br><span class="cap">${h(roleName(a.role, a.ctx))}</span></td><td>${pill(st.st)}</td><td>${last ? "v" + lg.ver + " on " + fmt(last.at) : "—"}</td><td>${st.st === AGR_OK ? "" : here ? B("Review and accept", "go", { r: "home" }, "btn-p btn-sm") : '<span class="cap">Switch to this context to review</span>'}</td></tr>`;
+              })
+              .join("")}</tbody></table></div>`
+          : '<p class="cap">No agreement applies to your roles.</p>',
+        "",
+        "pf-dv",
+      ) +
+      '<div class="pf-gap"></div>' +
+      card(
+        "Acceptance history",
+        "Every acceptance is kept with its dated receipt, including versions that have since been superseded or retired. Accepting a newer version never changes or deletes an earlier record, so you can always see which terms governed your participation and when.",
         dataView("privacy:accepts", {
           label: "agreements",
           items: acc,
           search: (x) => {
             const g = byId("agreements", x.ag);
-            return g.type + " v" + g.ver + " " + S.contexts.find((c) => c.id === g.ctx).name + " " + x.receipt;
+            return g.type + " v" + g.ver + " " + ctxN(g.ctx) + " " + x.receipt;
           },
           quick: {
-            label: "Status",
-            options: pfOpts(acc, (x) => (byId("agreements", x.ag).status === "Active" ? "Accepted" : byId("agreements", x.ag).status)),
-            test: (x, v) => (byId("agreements", x.ag).status === "Active" ? "Accepted" : byId("agreements", x.ag).status) === v,
+            label: "Version status",
+            options: pfOpts(acc, (x) => byId("agreements", x.ag).status),
+            test: (x, v) => byId("agreements", x.ag).status === v,
           },
           filters: [
             {
               key: "ctx",
               label: "Context",
-              options: pfOpts(acc, (x) => S.contexts.find((c) => c.id === byId("agreements", x.ag).ctx).name),
-              test: (x, v) => S.contexts.find((c) => c.id === byId("agreements", x.ag).ctx).name === v,
+              options: pfOpts(acc, (x) => ctxN(byId("agreements", x.ag).ctx)),
+              test: (x, v) => ctxN(byId("agreements", x.ag).ctx) === v,
             },
           ],
           sorts: [
@@ -963,8 +970,9 @@ route("privacy", "agreements", () => {
           columns: [
             { label: "Agreement", sort: "type", cell: (x) => `<b>${h(byId("agreements", x.ag).type)}</b>` },
             { label: "Version", cell: (x) => "v" + byId("agreements", x.ag).ver },
-            { label: "Context", hideSm: true, cell: (x) => h(S.contexts.find((c) => c.id === byId("agreements", x.ag).ctx).name) },
-            { label: "Status", cell: (x) => pill(byId("agreements", x.ag).status === "Active" ? "Accepted" : byId("agreements", x.ag).status) },
+            { label: "Context", hideSm: true, cell: (x) => h(ctxN(byId("agreements", x.ag).ctx)) },
+            { label: "Version status", cell: (x) => pill(byId("agreements", x.ag).status) },
+            { label: "Recorded as", hideSm: true, cell: (x) => (x.carried ? pill("Carried forward") + " " : "") + '<span class="cap">' + h(how(x)) + "</span>" },
             { label: "Accepted", sort: "at", cell: (x) => fmt(x.at) },
             { label: "Receipt", cell: (x) => B(h(x.receipt), "fakeDl", { n: x.receipt }) },
           ],
@@ -1119,7 +1127,10 @@ function consentTab(pid) {
   const base = roleBase(role());
   const g = agrFor(ctxId(), base);
   const up = agrUpcoming(ctxId(), base);
-  const acc = g && S.accepts.find((x) => x.pid === pid && x.ag === g.id);
+  const st = g && pid === myId() ? agrState(asg()) : null;
+  const acc = st ? st.cur : g && S.accepts.find((x) => x.pid === pid && x.ag === g.id);
+  const pr = st && st.prior;
+  const prg = pr && byId("agreements", pr.ag);
   const c = S.consents[pid] || {};
   const hist = (c.history || []).slice().reverse();
   return (
@@ -1128,11 +1139,16 @@ function consentTab(pid) {
       "Needed to take part in " + h(ctxName(ctxId())) + ". It is separate from the optional permissions below.",
       (g
         ? dl([
-            ["Agreement", `<b>${h(g.type)} v${g.ver}</b>`],
-            ["Status", acc ? pill("Accepted", "p-green") + ` <span class="cap">on ${fmt(acc.at)}</span>` : pill("Not accepted yet", "p-amber")],
+            ["Agreement", `<b>${h(g.type)} v${g.ver}</b>${g.material ? " " + pill("Material change") : ""}`],
+            ["Status", pill(st ? st.st : acc ? AGR_OK : AGR_NA) + (acc ? ` <span class="cap">v${g.ver} on ${fmt(acc.at)}${acc.carried ? " · carried forward (minor change)" : ""}</span>` : "")],
             acc && ["Receipt", B(ic("download", 14) + h(acc.receipt), "fakeDl", { n: acc.receipt })],
+            prg && ["Earlier acceptance (kept)", `v${prg.ver} on ${fmt(pr.at)} · ${B(ic("download", 14) + h(pr.receipt), "fakeDl", { n: pr.receipt })}`],
             ["In effect since", fmt(g.effective)],
-          ])
+          ]) +
+          (st && st.st !== AGR_OK
+            ? banner("warn", st.st === AGR_RE ? `Re-acceptance required for v${g.ver}` : `v${g.ver} not accepted yet`, (g.summary ? h(g.summary) + " " : "") + "Participation in " + h(ctxName(g.ctx)) + " is paused until you accept. Your records, consent choices and requests stay open.") +
+              `<div class="row wrap" style="gap:8px">${B(ic("file", 14) + "Review what changed and accept", "go", { r: "home" }, "btn-p btn-sm")}</div>`
+            : "")
         : `<p class="cap">No agreement applies to your role in this context.</p>`) +
         (up
           ? banner("info", `${h(up.type)} v${up.ver} takes effect on ${fmt(up.effective)}`, `Review it now; nothing is gated before then.${up.summary ? " " + h(up.summary) : ""}`) +
@@ -1310,10 +1326,10 @@ route("pathway", "pathways", () => {
             pwAccPill(p) +
               pwRecInfo(p) +
               (p.prev ? banner("warn", "A changed version of your current pathway", "Version " + p.ver + " replaces “" + h((byId("pathways", p.prev) || {}).name || "") + "” only if you accept. Steps you already closed carry over where the step is unchanged. Until then your current version stays active.") : "") +
-              banner("info", "Your decision is needed", "Accept it to make it your pathway, or reject it. Nothing becomes active until you accept. You can also ask for changes. Rejecting does not affect your Circles, Rope Teams, tasks or evidence.") +
+              banner("info", "A recommendation, not an assignment", "Your decision is needed: Accept, Request changes or Decline. Nothing becomes active until you accept. Requesting changes or declining does not affect your Circles, Rope Teams, tasks, evidence or account.") +
               pwLegend() +
               pwStepsList(p, false) +
-              `<div class="row wrap pf-after">${B(ic("message", 14) + "Conversation & activity", "pwActivity", { id: p.id })}${B("Ask for changes", "pwChange", { id: p.id })}${B(ic("x", 14) + "Reject", "pwDecline", { id: p.id }, "btn-d btn-sm")}${B(ic("check", 14) + "Accept pathway", "pwAccept", { id: p.id }, "btn-p btn-sm")}</div>`,
+              `<div class="row wrap pf-after">${B(ic("message", 14) + "Conversation & activity", "pwActivity", { id: p.id })}${B(ic("edit", 14) + "Request changes", "pwChange", { id: p.id })}${B(ic("x", 14) + "Decline", "pwDecline", { id: p.id }, "btn-d btn-sm")}${B(ic("check", 14) + "Accept", "pwAccept", { id: p.id }, "btn-p btn-sm")}</div>`,
           ),
         )
         .join('<div class="pf-gap"></div>') +
@@ -1340,7 +1356,7 @@ route("pathway", "pathways", () => {
             "route",
             "No current pathway",
             prop.length
-              ? "Accept or reject a recommended pathway above, or ask for changes."
+              ? "Accept, request changes to or decline a recommended pathway above."
               : "Choose an approved template, request a recommendation from a Facilitator, Circle Steward or your mentor, or draft your own (a Reviewer approves it). Nothing is assigned to you without your acceptance.",
           )) +
       `<div class="pf-gap"></div>` +
@@ -1362,7 +1378,7 @@ route("pathway", "pathways", () => {
             lead: `<span class="tile ${p.state === "Current" ? "t-teal" : "t-soft"}" aria-hidden="true">${ic("route", 16)}</span>`,
             title: h(p.name),
             sub: h(p.mode) + " · " + pwWho(p),
-            meta: [p.changeReq && p.state === "Draft" ? `You asked for: ${h(p.changeReq)}` : "", p.state === "Declined" && p.declineWhy ? `You rejected it: ${h(p.declineWhy)}` : ""],
+            meta: [p.changeReq && p.state === "Draft" ? `You asked for: ${h(p.changeReq)}` : "", p.state === "Declined" && p.declineWhy ? `You declined it: ${h(p.declineWhy)}` : ""],
             badges: pill(p.state === "Draft" && p.changeReq ? "Change requested" : p.state),
             primary: pwEditBtn(p) + B("Conversation & activity", "pwActivity", { id: p.id }),
           }),
@@ -1518,7 +1534,7 @@ A.proposePathway = (d) => {
       circles.length
         ? fi("pp", "circle", "Connect to a Circle you steward (optional)", { type: "select", opts: [["", "No Circle"], ...circles.map((c) => [c.id, c.name])], help: "Links the pathway to that Circle’s learning and action. You recommend as its Circle Steward." })
         : ""
-    }${banner("info", "", (m === "3" ? "An authorised Reviewer approves it first. " : "") + nm(d.pid) + " must accept before it becomes their pathway. They can reject it or ask for changes without losing access to anything else.")}<div class="actions">${m === "2" ? B("Check adaptation rules", "ppRefresh") : "<span></span>"}<button class="btn btn-p" type="submit">Send recommendation</button></div></form>`;
+    }${banner("info", "", (m === "3" ? "An authorised Reviewer approves it first. " : "") + nm(d.pid) + " must accept before it becomes their pathway: it stays a recommendation until they act. They can request changes or decline without losing access to anything else.")}<div class="actions">${m === "2" ? B("Check adaptation rules", "ppRefresh") : "<span></span>"}<button class="btn btn-p" type="submit">Send recommendation</button></div></form>`;
   }, true);
 };
 A.ppRefresh = () => {
@@ -1669,8 +1685,8 @@ const pwPreTxt = (p, s) =>
   ((s.pre || []).length ? "Needs " + s.pre.map((j) => "step " + (j + 1) + ((s.preDone || []).includes(j) ? " (completed)" : "")).join(" and ") + " first" : "No prerequisite") + (s.from ? " · available from " + fmt(s.from) : "");
 // Pathway-level participant acceptance, separate from the pathway's workflow state.
 const pwAcceptance = (p) =>
-  p.state === PW_REC ? "Proposed" : p.state === "Draft" && p.partChange ? "Proposed — changes requested" : pwActive(p) ? "Accepted" : p.state === "Declined" ? "Rejected" : p.state === "Superseded" ? "Superseded" : "Not yet proposed";
-const PW_ACC_C = { Proposed: "p-amber", "Proposed — changes requested": "p-amber", Accepted: "p-green", Rejected: "p-red", Superseded: "p-grey", "Not yet proposed": "p-grey" };
+  p.state === PW_REC ? "Proposed" : p.state === "Draft" && p.partChange ? "Proposed — changes requested" : pwActive(p) ? "Accepted" : p.state === "Declined" ? "Declined" : p.state === "Superseded" ? "Superseded" : "Not yet proposed";
+const PW_ACC_C = { Proposed: "p-amber", "Proposed — changes requested": "p-amber", Accepted: "p-green", Declined: "p-grey", Superseded: "p-grey", "Not yet proposed": "p-grey" };
 const pwAccPill = (p) => pill("Acceptance: " + pwAcceptance(p), PW_ACC_C[pwAcceptance(p)]);
 const pwProposedAt = (p) => p.proposedAt || (p.activity && p.activity[0] && p.activity[0].at) || "";
 // Who proposed the pathway and when the participant accepted it.
@@ -2314,8 +2330,10 @@ function profileMigrate() {
   });
   // requests answered before their status followed the participant's decision
   (S.pwReqs || []).forEach((q) => {
+    // JF-24: the participant's "no" is Declined (Reject is the Reviewer's word)
+    if (q.status === "Rejected" && byId("pathways", q.pathway)?.state === "Declined") q.status = "Declined";
     const p = q.status === "Answered" && byId("pathways", q.pathway);
-    if (p) q.status = p.state === "Declined" ? "Rejected" : p.acceptedAt ? "Accepted" : p.state === PW_REC ? "Recommended" : p.partChange ? "Changes requested" : "With reviewer";
+    if (p) q.status = p.state === "Declined" ? "Declined" : p.acceptedAt ? "Accepted" : p.state === PW_REC ? "Recommended" : p.partChange ? "Changes requested" : "With reviewer";
   });
   S.pathways.forEach((p) => {
     if (p.state === "Proposed to participant") p.state = PW_REC;
@@ -2538,14 +2556,14 @@ F.pp = (d) => {
   );
   S.pathways.push(p);
   const sent = pwSends(p, route);
-  if (sent) notify(d.pid, `${me().name} (${p.byRole}) recommends a pathway: ${p.name}. Review it, then accept or reject it.`, "pathway");
+  if (sent) notify(d.pid, `${me().name} (${p.byRole}) recommends a pathway: ${p.name}. Review it, then accept, request changes or decline.`, "pathway");
   else pwToQueue(p);
   const rq = d.req && byId("pwReqs", d.req);
   if (rq && rq.status === "Open") Object.assign(rq, { status: sent ? "Recommended" : "With reviewer", by: myId(), pathway: p.id, answeredAt: now() });
   audit("Pathway recommended", p.id, p.mode + " · " + p.byRole);
   clearF("pp");
   UI.modal = null;
-  toast(sent ? "Recommended. " + nm(d.pid) + " can now accept or reject it." : "Sent to an authorised Reviewer. " + nm(d.pid) + " sees it after approval.");
+  toast(sent ? "Recommended. " + nm(d.pid) + " can now accept, request changes or decline." : "Sent to an authorised Reviewer. " + nm(d.pid) + " sees it after approval.");
   ok();
 };
 // ---- A participant asks for a recommendation: any Facilitator / Circle Steward in the programme, or a named one,
@@ -2563,7 +2581,7 @@ A.pwAsk = () => {
   modal(
     "Request a pathway recommendation",
     () =>
-      `<form data-f="pwa" class="col pf-form" novalidate>${errSum("pwa")}${fi("pwa", "goal", "What do you want to be able to do?", { type: "textarea", rows: 3, req: true, max: 600, help: "Filled in from your Purpose Compass goal if you set one. Only the people you send it to see it." })}${fi("pwa", "to", "Send to", { type: "select", opts: pwAskTo() })}${banner("info", "", "A recommendation never becomes your pathway on its own. You accept it, ask for changes or decline it.")}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">Send request</button></div></form>`,
+      `<form data-f="pwa" class="col pf-form" novalidate>${errSum("pwa")}${fi("pwa", "goal", "What do you want to be able to do?", { type: "textarea", rows: 3, req: true, max: 600, help: "Filled in from your Purpose Compass goal if you set one. Only the people you send it to see it." })}${fi("pwa", "to", "Send to", { type: "select", opts: pwAskTo() })}${banner("info", "", "A recommendation never becomes your pathway on its own. You accept it, request changes or decline it.")}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">Send request</button></div></form>`,
   );
 };
 F.pwa = (d) => {
@@ -3037,7 +3055,7 @@ A.pwDec = (d) => {
     p.reviewNote = "";
     pwReqSet(p, "Recommended");
     pwLog(p, "Approved by " + me().name + " (Reviewer) and recommended to the participant");
-    notify(p.pid, `${P(p.by).name} (${p.byRole || "Facilitator"}) recommends a pathway: ${p.name}. Review it, then accept or reject it.`, "pathway");
+    notify(p.pid, `${P(p.by).name} (${p.byRole || "Facilitator"}) recommends a pathway: ${p.name}. Review it, then accept, request changes or decline.`, "pathway");
     notify(p.by, "Your pathway “" + p.name + "” was approved by " + me().name + " and sent to " + P(p.pid).name, "pathway");
     audit("Pathway approved", p.id, "Recommended to participant");
     toast("Approved. The participant decides whether to accept it.");
@@ -3098,13 +3116,10 @@ A.pwReview = (d) => {
         )}${fi("pwr", "why", "What needs to change before you can approve it?", { type: "textarea", rows: 3, req: true })}<div class="actions"><span></span><button class="btn btn-p" type="submit">Return with changes requested</button></div></form>`,
     );
   }
-  p.state = d.v;
-  pwLog(p, "Approved by Reviewer and proposed to the participant");
-  notify(p.pid, "Pathway proposed to you: " + p.name, "pathway");
-  if (p.by !== p.pid)
-    notify(p.by, "Pathway approved by a Reviewer: " + p.name, "pathway");
-  audit("Pathway review", p.id, d.v);
-  ok();
+  // JF-24: no screen calls this any more. It used to set any state it was given, so a Reviewer could make someone
+  // else's pathway Current without the participant's acceptance. Decisions now go through pwDec, which only ever
+  // sends an approved pathway to the participant as a recommendation.
+  return A.pwDec({ ...d, v: ["Current", "Rejected", "Clarification requested"].includes(d.v) ? d.v : "Current" });
 };
 F.pwr = (d) => {
   if (!validate("pwr", d, { why: ["req"] })) return render();
@@ -3142,14 +3157,14 @@ A.pwAccept = (d) => {
   toast("Accepted. It is now your current pathway.");
   ok();
 };
-// The participant may reject a recommended pathway outright; it stays in their history with the reason.
-// The stored state stays "Declined" so earlier records keep working; it is shown as Rejected.
+// JF-24: the participant may decline a recommended pathway outright; it stays in their history with the reason.
+// Vocabulary: recommenders Recommend / Propose; the participant Accepts, Requests changes or Declines.
 A.pwDecline = (d) => {
   clearF("pwdc");
   modal(
-    "Reject this pathway",
+    "Decline this pathway",
     () =>
-      `<form data-f="pwdc" class="col pf-form" novalidate><input type="hidden" name="id" value="${d.id}">${fi("pwdc", "why", "Why you are rejecting it (shared with the person who recommended it)", { type: "textarea", rows: 3, req: true, max: 1000 })}${banner("info", "", "Rejecting does not affect your Circles, Rope Teams, tasks or evidence. They can recommend something else.")}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-d" type="submit">Reject pathway</button></div></form>`,
+      `<form data-f="pwdc" class="col pf-form" novalidate><input type="hidden" name="id" value="${d.id}">${fi("pwdc", "why", "Why you are declining it (shared with the person who recommended it)", { type: "textarea", rows: 3, req: true, max: 1000 })}${banner("info", "", "Declining does not affect your Circles, Rope Teams, tasks, evidence or account. Any current pathway stays as it is. They can recommend something else.")}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-d" type="submit">Decline pathway</button></div></form>`,
   );
 };
 F.pwdc = (d) => {
@@ -3158,22 +3173,22 @@ F.pwdc = (d) => {
   p.state = "Declined";
   p.declineWhy = d.why.trim();
   p.declinedAt = now();
-  pwReqSet(p, "Rejected");
-  convoAdd(p, "comment", "Rejected by the participant: " + p.declineWhy);
-  pwLog(p, "Rejected by the participant — it will not become current");
-  notify(p.by, `${me().name} rejected the pathway “${p.name}”: ${p.declineWhy}`, "pathway");
-  audit("Pathway rejected by participant", p.id, p.declineWhy);
+  pwReqSet(p, "Declined");
+  convoAdd(p, "comment", "Declined by the participant: " + p.declineWhy);
+  pwLog(p, "Declined by the participant — it will not become current");
+  notify(p.by, `${me().name} declined the pathway “${p.name}”: ${p.declineWhy}`, "pathway");
+  audit("Pathway declined by participant", p.id, p.declineWhy);
   UI.modal = null;
   clearF("pwdc");
-  toast("Rejected. The person who recommended it has been told why.");
+  toast("Declined. The person who recommended it has been told why. Nothing else changes for you.");
   ok();
 };
 A.pwChange = (d) => {
   UI.form.pwc = {};
   modal(
-    "Ask for changes",
+    "Request changes",
     () =>
-      `<form data-f="pwc" class="col pf-form" novalidate><input type="hidden" name="id" value="${d.id}">${fi("pwc", "why", "What would you like changed?", { type: "textarea", rows: 3, req: true })}${banner("info", "", "The pathway stays inactive. " + nm(byId("pathways", d.id).by) + " revises it and recommends it again; you then decide.")}<div class="actions"><span></span><button class="btn btn-p" type="submit">Send request</button></div></form>`,
+      `<form data-f="pwc" class="col pf-form" novalidate><input type="hidden" name="id" value="${d.id}">${fi("pwc", "why", "What would you like changed?", { type: "textarea", rows: 3, req: true })}${banner("info", "", "The pathway stays inactive and nothing else changes for you. " + nm(byId("pathways", d.id).by) + " revises it and recommends it again; you then accept, request changes or decline.")}<div class="actions"><span></span><button class="btn btn-p" type="submit">Send request</button></div></form>`,
   );
 };
 F.pwc = (d) => {
@@ -3223,7 +3238,7 @@ F.pwv = (d) => {
     p.state = PW_REC;
     pwReqSet(p, "Recommended");
     pwLog(p, "Revised and re-recommended to the participant (" + p.mode + ")");
-    notify(p.pid, `${me().name} revised and re-recommended “${p.name}”. Review it, then accept or reject it.`, "pathway");
+    notify(p.pid, `${me().name} revised and re-recommended “${p.name}”. Review it, then accept, request changes or decline.`, "pathway");
   } else {
     pwLog(p, "Revised and sent for Reviewer approval (" + p.mode + ")");
     pwToQueue(p);
@@ -3400,7 +3415,7 @@ F.pwnv = (d) => {
   pwLog(p, `Proposed version ${p.ver} of “${old.name}”: ${p.reason}`);
   pwLog(old, `${me().name} proposed version ${p.ver}; this version stays active until ${P(old.pid).name} accepts it`);
   S.pathways.push(p);
-  if (pwSends(p, route)) notify(p.pid, `${me().name} proposes a changed version of “${p.name}”: ${p.reason}. Accept or reject it, or ask for changes.`, "pathway");
+  if (pwSends(p, route)) notify(p.pid, `${me().name} proposes a changed version of “${p.name}”: ${p.reason}. Accept, request changes or decline.`, "pathway");
   else pwToQueue(p);
   audit("Pathway new version proposed", p.id, "v" + p.ver + " of " + old.id);
   UI.modal = null;
@@ -3458,7 +3473,7 @@ A.pwActivity = (d) => {
       Object.keys(p.facts || {}).length && ["Condition answers", Object.entries(p.facts).map(([k, a]) => `${h((PW_FACTS[k] || {}).label || (/^ask\d+$/.test(k) && p.steps[+k.slice(3)] ? p.steps[+k.slice(3)].cond : k))}: <b>${a.v === "yes" ? "Yes" : "No"}</b> (${nm(a.by)}, ${fmt(a.at)})`).join("<br>")],
       p.changeReq && p.state === "Draft" && ["Open change request", h(p.changeReq)],
       ["Recommended and accepted", pwWho(p)],
-      p.state === "Declined" && ["Rejected by the participant", h(p.declineWhy || "") + (p.declinedAt ? " · " + fmt(p.declinedAt) : "")],
+      p.state === "Declined" && ["Declined by the participant", h(p.declineWhy || "") + (p.declinedAt ? " · " + fmt(p.declinedAt) : "")],
     ])}</section><section class="pw-act-sec" aria-labelledby="pwa_s"><div class="pw-act-sh"><h3 class="h3" id="pwa_s">Steps and rules</h3>${pwLegend()}</div><ol class="pw-sds">${steps.join("")}</ol></section><section class="pw-act-sec" aria-labelledby="pwa_c"><h3 class="h3" id="pwa_c">Conversation and activity</h3><p class="cap">Messages between the pathway owner, the Organization Admin and the Steward, with every review step. Oldest first. The same conversation is in Messages.</p>${convoHtml("pathway", p)}</section></div>`;
   }, true);
 };

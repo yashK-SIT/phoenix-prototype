@@ -1549,6 +1549,8 @@ Object.assign(G, {
     isPolicyAdmin() || "only the Platform Administrator publishes policies",
   polDel: () =>
     isPolicyAdmin() || "only the Platform Administrator deletes policy drafts",
+  polRetire: () =>
+    isPolicyAdmin() || "only the Platform Administrator retires policies",
 });
 // ---- Rope Team documents; project owners create their own Action Room; milestone validation
 // Mentor Requests form a Rope Team, so they are not raised on the Circle → Room path.

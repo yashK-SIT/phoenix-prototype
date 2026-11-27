@@ -1498,6 +1498,7 @@ function polGroups() {
       ctx: vs[0].ctx,
       vs,
       act: vs.find((g) => g.status === "Active"),
+      sched: vs.find((g) => g.status === "Scheduled"),
       draft: vs.find((g) => g.status === "Draft"),
     };
   });
@@ -1637,24 +1638,44 @@ function policyPage(g) {
     head(
       h(grp.type),
       ctxNameH(grp.ctx) + " · applies to " + roles,
-      draft
-        ? ""
-        : B(
-            ic("plus", 16) + "New version",
-            "polNew",
-            { id: (act || g).id },
-            "btn-p",
-          ),
+      (act && !grp.sched
+        ? CB(
+            "Retire",
+            "polRetire",
+            { id: act.id },
+            "Retire " + h(grp.type) + " v" + act.ver + " in " + ctxNameH(grp.ctx) + "? It stops applying to new and existing people, and nobody is asked to accept it. Every acceptance and receipt already recorded is kept.",
+            "btn-g",
+          )
+        : "") +
+        (draft || grp.sched
+          ? ""
+          : B(
+              ic("plus", 16) + "New version",
+              "polNew",
+              { id: (act || g).id },
+              "btn-p",
+            )),
       [["Policies & agreements", "policies"], [h(grp.type)]],
     ) +
     (draft
       ? card(
           "Draft v" + draft.ver + " — not published",
           "Nobody sees this until you publish it. " +
-            (draft.summary ? "Change: " + h(draft.summary) : ""),
-          polDiffHtml(act, draft),
-          `${B(ic("edit", 14) + "Edit draft", "polEdit", { id: draft.id })}${CB("Delete draft", "polDel", { id: draft.id }, "Delete draft v" + draft.ver + "? This cannot be undone.", "btn-g btn-sm pol-del")}${CB(ic("send", 14) + "Publish v" + draft.ver, "polPublish", { id: draft.id }, "Publish " + h(grp.type) + " v" + draft.ver + "? Everyone it applies to (" + polAffected(draft).length + " people) will see the changes and must accept them before they continue.", "btn-p btn-sm")}`,
+            (draft.material
+              ? "Material change: everyone it applies to must re-accept this exact version before they continue."
+              : "Minor change: existing acceptances carry forward with a new receipt; nobody is paused."),
+          `<div class="row wrap" style="gap:8px;margin-bottom:8px">${pill(draft.material ? "Material change" : "Minor change")}<span class="cap">Effective ${fmt(draft.effective)}${draft.effective > today() ? " · Scheduled until then" : ""}</span></div>${draft.summary ? `<p><b>Plain-language summary:</b> ${h(draft.summary)}</p>` : ""}<h3 class="h3">Clause-level summary people will see</h3>${polClauseHtml(act || polPrev(draft), draft)}<details style="margin-top:8px"><summary class="cap">Word-by-word comparison</summary>${polDiffHtml(act || polPrev(draft), draft)}</details>`,
+          `${B(ic("edit", 14) + "Edit draft", "polEdit", { id: draft.id })}${CB("Delete draft", "polDel", { id: draft.id }, "Delete draft v" + draft.ver + "? This cannot be undone.", "btn-g btn-sm pol-del")}${CB(ic("send", 14) + "Publish v" + draft.ver, "polPublish", { id: draft.id }, polPubMsg(draft, grp), "btn-p btn-sm")}`,
           "accent pol-draft",
+        ) + '<div class="section-gap"></div>'
+      : "") +
+    (grp.sched
+      ? card(
+          "v" + grp.sched.ver + " scheduled — takes effect " + fmt(grp.sched.effective),
+          "Published and announced. It gates nothing until its effective date; then v" + (act ? act.ver : "—") + " becomes Superseded.",
+          `<div class="row wrap" style="gap:8px">${pill(grp.sched.material ? "Material change" : "Minor change")}${pill("Scheduled")}</div>${grp.sched.summary ? `<p><b>Plain-language summary:</b> ${h(grp.sched.summary)}</p>` : ""}${polClauseHtml(act || polPrev(grp.sched), grp.sched)}`,
+          "",
+          "pol-draft",
         ) + '<div class="section-gap"></div>'
       : "") +
     `<div class="g12 pol-grid">${card((shown.status === "Active" ? "Current policy · " : "Version ") + "v" + shown.ver, "Effective " + fmt(shown.effective) + " · " + h(shown.status), `<div class="pol-doc">${polBody(shown)}</div>`, "", "c8 pol-read")}
@@ -1672,25 +1693,61 @@ function policyPage(g) {
      .filter((v) => v.status !== "Draft")
      .map(
        (v) =>
-         `<li class="pol-v${v.id === shown.id ? " is-shown" : ""}"><div class="pol-v-h"><span class="pol-ver">v${v.ver}</span>${pill(v.status)}<span class="cap pol-v-d">${fmt(v.effective)}</span></div><p class="pol-v-s">${h(v.summary || "—")}</p><div class="pol-v-a">${v.id !== shown.id ? L("View", "policies", { id: g.id, v: v.id }, "btn btn-g btn-sm") : '<span class="cap">Shown</span>'}${polPrev(v) ? B("Compare", "polCmp", { id: v.id }) : ""}</div></li>`,
+         `<li class="pol-v${v.id === shown.id ? " is-shown" : ""}"><div class="pol-v-h"><span class="pol-ver">v${v.ver}</span>${pill(v.status)}${v.material ? pill("Material change") : ""}<span class="cap pol-v-d">${fmt(v.effective)}${v.retired ? " · retired " + fmt(v.retired) : ""}</span></div><p class="pol-v-s">${h(v.summary || "—")}</p><div class="pol-v-a">${v.id !== shown.id ? L("View", "policies", { id: g.id, v: v.id }, "btn btn-g btn-sm") : '<span class="cap">Shown</span>'}${polPrev(v) ? B("Compare", "polCmp", { id: v.id }) : ""}</div></li>`,
      )
      .join("")}</ol>`,
    "",
    "c4 pol-hist",
- )}</div>`
+ )}</div>` +
+    (act ? '<div class="section-gap"></div>' + polPeople(act) : "")
   );
 }
+// Who is on which version (JF-14): every affected person against the exact version in force, with their earlier
+// acceptance shown next to it. Nothing here is editable; acceptances are records.
+function polPeople(g) {
+  const rows = polAffected(g).map((a) => {
+    const st = agrState(a) || { st: AGR_NA };
+    const pr = st.prior && byId("agreements", st.prior.ag);
+    return { a, st, pr };
+  });
+  const n = (k) => rows.filter((r) => r.st.st === k).length;
+  return card(
+    `People and acceptance of v${g.ver} <span class="adm-n">${rows.length}</span>`,
+    `${n(AGR_OK)} accepted · ${n(AGR_RE)} re-acceptance required · ${n(AGR_NA)} not accepted. Earlier acceptances are kept and shown, never overwritten.`,
+    rows.length
+      ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Role</th><th>Status for v${g.ver}</th><th>Accepted v${g.ver}</th><th>Earlier acceptance kept</th></tr></thead><tbody>${rows
+          .map(
+            (r) =>
+              `<tr><td>${h(nm(r.a.pid))}</td><td>${h(roleName(r.a.role, r.a.ctx))}</td><td>${pill(r.st.st)}${r.st.cur && r.st.cur.carried ? " " + pill("Carried forward") : ""}</td><td>${r.st.cur ? fmt(r.st.cur.at) + ' <span class="cap">' + h(r.st.cur.receipt) + "</span>" : "—"}</td><td>${r.pr ? "v" + r.pr.ver + " on " + fmt(r.st.prior.at) + ' <span class="cap">' + h(r.st.prior.receipt) + "</span>" : "—"}</td></tr>`,
+          )
+          .join("")}</tbody></table></div>`
+      : '<p class="cap">Nobody in this context holds a role this agreement applies to.</p>',
+    "",
+    "adm-panel",
+  );
+}
+const polPubMsg = (d, grp) => {
+  const n = polAffected(d).length;
+  const when = d.effective > today() ? `It is announced now and takes effect on ${fmt(d.effective)}; nothing is gated before then. ` : "";
+  return (
+    `Publish ${grp.type} v${d.ver}? ${when}` +
+    (d.material
+      ? `This is a material change: the ${n} people it applies to must re-accept v${d.ver} before they continue in ${ctxName(grp.ctx)}. Their earlier acceptances stay on record.`
+      : `This is a minor change: people who accepted the current version keep an Accepted state with a new receipt; nobody is paused.`)
+  );
+};
 function polEditor(base, draft) {
   clearF("poled");
   UI.form.poled = {
     text: (draft || base).text || "",
     summary: draft ? draft.summary || "" : "",
     effective: draft ? draft.effective : today(),
+    material: draft ? (draft.material ? "yes" : "") : "yes",
   };
   modal(
     draft ? "Edit draft v" + draft.ver : "New version of " + h(base.type),
     () =>
-      `<form data-f="poled" class="col adm-form pol-form" novalidate><input type="hidden" name="base" value="${base.id}"><input type="hidden" name="draft" value="${draft ? draft.id : ""}">${fi("poled", "summary", "What changed", { req: true, help: "One or two sentences, shown to people together with the comparison." })}${fi("poled", "effective", "Effective date", { type: "date", req: true })}${fi("poled", "text", "Policy text", { type: "textarea", rows: 16, req: true, help: "Start each section with “## ” and a heading. Sections are compared heading by heading, word by word." })}<div class="actions"><span></span><button class="btn btn-p" type="submit">Save draft</button></div></form>`,
+      `<form data-f="poled" class="col adm-form pol-form" novalidate><input type="hidden" name="base" value="${base.id}"><input type="hidden" name="draft" value="${draft ? draft.id : ""}">${fi("poled", "summary", "Plain-language summary of what changed", { req: true, help: "One or two everyday sentences. People see it above the clause-by-clause summary before they accept." })}${fi("poled", "material", "<b>Material change</b> — changes what people agree to (rights, uses of information, obligations). Everyone it applies to must re-accept this version before they continue.", { type: "checkbox" })}<span class="help">Leave unticked only for minor changes such as wording, typos or contact details: existing acceptances then carry forward with a new receipt.</span>${fi("poled", "effective", "Effective date", { type: "date", req: true })}${fi("poled", "text", "Policy text", { type: "textarea", rows: 16, req: true, help: "Start each section with “## ” and a heading. Sections are compared heading by heading, word by word." })}<div class="actions"><span></span><button class="btn btn-p" type="submit">Save draft</button></div></form>`,
     true,
   );
 }
@@ -1730,6 +1787,7 @@ F.poled = (d) => {
     summary: d.summary.trim(),
     effective: d.effective,
     text: d.text.replace(/\r/g, "").trim(),
+    material: d.material === "yes",
     by: myId(),
     at: now(),
   });
@@ -1742,29 +1800,50 @@ F.poled = (d) => {
 };
 A.polPublish = (d) => {
   const g = byId("agreements", d.id);
-  S.agreements
-    .filter((x) => polKey(x) === polKey(g) && x.status === "Active")
-    .forEach((x) => (x.status = "Superseded"));
-  g.status = "Active";
+  if (!g || g.status !== "Draft") return;
   g.published = now();
-  const aff = polAffected(g);
-  aff.forEach((a) =>
-    notify(
-      a.pid,
-      `Policy updated: ${g.type} v${g.ver}. Review the changes to continue.`,
-      "home",
-    ),
-  );
+  g.publishedBy = myId();
+  // a future effective date is announced (Scheduled) and gates nothing until then (agrTick in core.js)
+  if (g.effective > today()) {
+    g.status = "Scheduled";
+    polAffected(g).forEach((a) =>
+      notify(
+        a.pid,
+        `${g.type} v${g.ver} takes effect on ${fmt(g.effective)}${g.material ? " and will need your re-acceptance" : " (minor change, no action needed)"}. Review it now in My records & consent.`,
+        "privacy",
+        { tab: "consent" },
+        a.id,
+      ),
+    );
+    audit("Policy published (scheduled)", g.id, g.type + " v" + g.ver + " · effective " + g.effective + (g.material ? " · material" : " · minor"));
+    toast(`Published. v${g.ver} is Scheduled and takes effect on ${fmt(g.effective)}.`);
+    return ok();
+  }
+  const r = agrActivate(g);
   audit(
     "Policy published",
     g.id,
-    g.type + " v" + g.ver + " · " + aff.length + " people must accept",
+    g.type + " v" + g.ver + (g.material ? " · material · " + r.aff.length + " people must re-accept" : " · minor · " + r.carried + " acceptance(s) carried forward"),
   );
   toast(
-    "Published. " +
-      aff.length +
-      " people will be asked to review and accept the changes.",
+    g.material
+      ? `Published. ${r.aff.length} people must re-accept v${g.ver}; their earlier acceptances are kept.`
+      : `Published. ${r.carried} acceptance(s) carried forward; nobody is paused.`,
   );
+  ok();
+};
+// Retire: the agreement stops applying in this context. Acceptances and receipts are kept as records.
+A.polRetire = (d) => {
+  const g = byId("agreements", d.id);
+  if (!g || g.status !== "Active") return;
+  g.status = "Retired";
+  g.retired = now();
+  g.retiredBy = myId();
+  polAffected(g).forEach((a) =>
+    notify(a.pid, `${g.type} v${g.ver} was retired in ${ctxName(g.ctx)}. Your acceptance record and receipt are kept.`, "privacy", { tab: "agr" }, a.id),
+  );
+  audit("Policy retired", g.id, g.type + " v" + g.ver + " · acceptances kept");
+  toast(`${g.type} v${g.ver} retired. Acceptance records are kept.`);
   ok();
 };
 A.polDel = (d) => {

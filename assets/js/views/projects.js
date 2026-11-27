@@ -153,7 +153,7 @@ route('newproject', 'aireq', () => {
   const f = 'np';
   const pid = UI.p.id;
   const pr = pid ? byId('projects', pid) : null;
-  if (pr && pr.owner !== myId()) return deniedView('aireq');
+  if (pr && pr.owner !== myId()) return notFound('folder', 'Project not found', 'Only the project owner drafts its requirements');
   const st = pr && pr.sections ? UI.tab.npStage || 'review' : 'intake';
   const okAI = purposeOn('ai', myId()) && adapterUp('ai');
   if (st === 'intake')
@@ -300,7 +300,8 @@ route('project', 'projects', () => {
   if (spHidden(p)) return spHiddenView();
   const r = role();
   const own = p.owner === myId();
-  if ((r === 'P' || r === 'C') && !own && !spSees(p)) return deniedView('projects');
+  // JF-19: a project you are not part of is hidden: same answer as a missing one
+  if ((r === 'P' || r === 'C') && !own && !spSees(p)) return notFound('folder', 'Project not found', 'Project not visible to this person');
   // A sponsor project skips submission and review: it starts once the Sponsor chooses its owner (sponsor.js).
   // A project funded through a sponsor's offer keeps its own lifecycle (it was submitted and reviewed as usual).
   const spSteps = isSpP(p) && !spFunded(p) && ['Listed by sponsor', 'Owner chosen', 'Linked spaces', 'Final review', 'Closed'];

@@ -327,8 +327,10 @@ route("room", "rooms", () => {
   const myM = memberRec(x);
   // an authorised creator reviews a proposed Action Room before it has members of their own
   const reviewing = ["Proposed", "Pending approval"].includes(x.state) && canCreateRoom() && inCtx(x);
-  if (!isM && !(myM && myM.status === "Invited") && !r === "A" && !msIsSteward(x) && !reviewing)
-    return deniedView("rooms");
+  // JF-19: a room you have no part in is hidden: same answer as a missing one. (Was `!r === "A"`, always false, so
+  // any signed-in person could open any room by its link.) The project owner keeps access to their project's room.
+  if (!isM && !(myM && myM.status === "Invited") && r !== "A" && !msIsSteward(x) && !reviewing && roomProject(x)?.owner !== myId())
+    return notFound("room", "Not found", "Not a member of this " + WL());
   if (myM && myM.status === "Invited")
     return (
       head(h(x.name), "You are invited to this " + WL()) +

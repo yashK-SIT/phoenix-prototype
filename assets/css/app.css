@@ -1377,6 +1377,20 @@ button {
 .demo-acc:hover {
   border-color: #0b1a35;
 }
+/* JF-19 locked action: visible, not usable, with the reason and where to ask */
+.locked-act {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+}
+.locked-act .btn[disabled] {
+  cursor: not-allowed;
+}
 .denied {
   max-width: 560px;
   margin: 48px auto;

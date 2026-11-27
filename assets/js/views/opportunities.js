@@ -179,9 +179,9 @@ route('newcard', 'opportunities', () => {
   const e = UI.p.edit && byId('cards', UI.p.edit);
   const from = UI.p.from || (e && e.from) || '';
   const src = from && byId('circles', from);
-  if (src && !memberOf(src) && !isFac(src.id)) return deniedView('circles');
+  if (src && !memberOf(src) && !isFac(src.id)) return notFound('users', 'Circle not found', 'Not a member of the source Circle');
   // only the card owner edits it
-  if (e && e.owner !== myId()) return deniedView('opportunities');
+  if (e && e.owner !== myId()) return notFound('megaphone', 'Not found', 'Only the card owner edits it');
   // a closed card is read-only (JF-39): no edit form, and the guard refuses a save
   if (e && cardClosed(e))
     return empty('megaphone', 'This card is ' + e.status.toLowerCase(), 'A closed card cannot be edited or republished. Create a new card if the need or offer comes back.', L('Back to the card', 'card', { id: e.id }, 'btn btn-s btn-sm'));
@@ -294,7 +294,7 @@ route('card', 'opportunities', () => {
   const c = byId('cards', UI.p.id);
   if (!c) return empty('megaphone', 'Not found', '');
   // JF-39: drafts are the owner's only; closed cards stay readable only for the owner and people involved with them
-  if (!cardReadable(c)) return deniedView('opportunities');
+  if (!cardReadable(c)) return notFound('megaphone', 'Not found', 'Card not readable by this person');
   const own = c.owner === myId();
   const r = role();
   const st = CARD_FLOW[c.status] || [];
@@ -576,7 +576,8 @@ route('match', 'matching', () => {
   const r = role();
   const party = m.a === myId() || m.b === myId();
   const stw = r === 'F' && m.steward === myId();
-  if (!party && !stw && r !== 'A') return deniedView('matching');
+  // JF-19: a Match Brief is hidden from anyone not a party, its steward or an Organization Admin
+  if (!party && !stw && r !== 'A') return notFound('link', 'Not found', 'Not a party to this Match Brief');
   if (party && !stw && ['In steward review', 'Clarification requested', 'Draft'].includes(m.status))
     return (
       head('Match Brief', '') +

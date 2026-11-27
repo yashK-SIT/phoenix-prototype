@@ -1,0 +1,173 @@
+/* ---------- Project docs screens: Database schema + User journeys (views/docs.js) ----------
+   This file styles the frame (header + host). The viewers themselves render in a shadow root and are styled by
+   assets/css/docs/schema.css and assets/css/docs/journeys.css, which read the prototype tokens defined here and in
+   phoenix.css (custom properties cross the shadow boundary). */
+
+/* Category colours: one per schema area and one per journey role. They label data, never status. */
+.dx {
+  --dx-a-blue: #2563eb;
+  --dx-a-purple: #7c3aed;
+  --dx-a-orange: #ea580c;
+  --dx-a-green: #16a34a;
+  --dx-a-yellow: #ca8a04;
+  --dx-a-pink: #db2777;
+  --dx-a-red: #dc2626;
+  --dx-a-gray: #64748b;
+  --dx-r-P: #2563eb;
+  --dx-r-F: #7c3aed;
+  --dx-r-M: #ea580c;
+  --dx-r-C: #16a34a;
+  --dx-r-S: #b45309;
+  --dx-r-A: #db2777;
+  --dx-r-T: #dc2626;
+  --dx-r-V: #64748b;
+  --dx-r-Y: var(--text);
+}
+:root[data-theme='dark'] .dx {
+  --dx-a-blue: #60a5fa;
+  --dx-a-purple: #a78bfa;
+  --dx-a-orange: #fb923c;
+  --dx-a-green: #4ade80;
+  --dx-a-yellow: #facc15;
+  --dx-a-pink: #f472b6;
+  --dx-a-red: #f87171;
+  --dx-a-gray: #94a3b8;
+  --dx-r-P: #60a5fa;
+  --dx-r-F: #a78bfa;
+  --dx-r-M: #fb923c;
+  --dx-r-C: #4ade80;
+  --dx-r-S: #facc15;
+  --dx-r-A: #f472b6;
+  --dx-r-T: #f87171;
+  --dx-r-V: #94a3b8;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .dx {
+    --dx-a-blue: #60a5fa;
+    --dx-a-purple: #a78bfa;
+    --dx-a-orange: #fb923c;
+    --dx-a-green: #4ade80;
+    --dx-a-yellow: #facc15;
+    --dx-a-pink: #f472b6;
+    --dx-a-red: #f87171;
+    --dx-a-gray: #94a3b8;
+    --dx-r-P: #60a5fa;
+    --dx-r-F: #a78bfa;
+    --dx-r-M: #fb923c;
+    --dx-r-C: #4ade80;
+    --dx-r-S: #facc15;
+    --dx-r-A: #f472b6;
+    --dx-r-T: #f87171;
+    --dx-r-V: #94a3b8;
+  }
+}
+
+.dx {
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+.dx-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-3);
+  min-height: var(--top-h);
+  padding: var(--s-2) var(--s-4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.dx-top .mark {
+  width: 32px;
+  height: 32px;
+}
+.dx-top .wm b {
+  color: var(--text);
+}
+.dx-top .wm span {
+  color: var(--text-3);
+}
+.dx-sep {
+  width: 1px;
+  height: 24px;
+  background: var(--line);
+}
+.dx-title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
+  font-weight: 700;
+}
+.dx-title button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.dx-title button:hover {
+  color: var(--primary-text);
+}
+.dx-views button {
+  height: 28px;
+}
+.dx-meta {
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.dx-spacer {
+  flex: 1;
+}
+.dx-filters {
+  display: none;
+}
+.dx-host {
+  min-height: 0;
+  height: 100%;
+}
+.dx-host:not(.ready) {
+  overflow: auto;
+}
+.dx-loading {
+  margin: 0;
+  padding: var(--s-6);
+  color: var(--text-2);
+}
+
+@media (max-width: 1180px) {
+  .dx[data-doc='journeys'] .dx-filters {
+    display: inline-flex;
+  }
+}
+@media (max-width: 900px) {
+  .dx[data-doc='schema'] .dx-filters {
+    display: inline-flex;
+  }
+  .dx-meta,
+  .dx-other {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .dx-top .wm,
+  .dx-sep {
+    display: none;
+  }
+  /* the journeys page scrolls as one page on phones */
+  .dx[data-doc='journeys'] {
+    height: auto;
+    min-height: 100vh;
+    display: block;
+    overflow: visible;
+  }
+  .dx[data-doc='journeys'] .dx-host {
+    height: auto;
+  }
+}

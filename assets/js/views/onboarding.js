@@ -266,6 +266,36 @@ function polDiffHtml(prev, cur) {
       .join('') || '<p class="cap">The wording is unchanged.</p>'
   }${same > 0 && rows.length ? `<p class="cap">${same} section${same > 1 ? 's' : ''} unchanged.</p>` : ''}</div>`;
 }
+// Clause-level summary in plain language (JF-14): one line per added, changed or removed clause, quoting the
+// sentences that are new or gone, so a person can see what they are agreeing to without reading a word diff.
+const polSentences = t =>
+  String(t || '')
+    .replace(/\n/g, ' ')
+    .split(/(?<=[.!?])\s+/)
+    .map(x => x.trim())
+    .filter(Boolean);
+function polClauses(prev, cur) {
+  if (!prev) return [];
+  return polChanges(prev, cur).map(r => {
+    const o = polSections(prev).find(x => x.h === r.h);
+    const c = polSections(cur).find(x => x.h === r.h);
+    const os = polSentences(o && o.t),
+      cs = polSentences(c && c.t);
+    return { kind: r.kind, h: r.h || 'Introduction', added: cs.filter(x => !os.includes(x)), removed: os.filter(x => !cs.includes(x)) };
+  });
+}
+function polClauseHtml(prev, cur) {
+  const rows = polClauses(prev, cur);
+  if (!prev) return '<p class="cap">This is the first version of this agreement.</p>';
+  if (!rows.length) return '<p class="cap">No clause wording changed.</p>';
+  const say = { Added: 'New clause', Changed: 'Clause changed', Removed: 'Clause removed' };
+  return `<ol class="col pol-clauses" style="gap:12px;margin:0;padding-left:20px">${rows
+    .map(
+      r =>
+        `<li><div class="row wrap" style="gap:8px"><b>${h(r.h)}</b>${pill(say[r.kind], { Added: 'p-green', Changed: 'p-amber', Removed: 'p-red' }[r.kind])}</div>${r.added.length ? `<p class="muted" style="margin:4px 0 0"><span class="cap">${r.kind === 'Added' ? 'It says' : 'Now also says'}:</span> ${r.added.map(x => '“' + h(x) + '”').join(' ')}</p>` : ''}${r.removed.length ? `<p class="muted" style="margin:4px 0 0"><span class="cap">No longer says:</span> ${r.removed.map(x => '“' + h(x) + '”').join(' ')}</p>` : ''}</li>`,
+    )
+    .join('')}</ol>`;
+}
 // Seed wording. Every agreement keeps the optional purposes OUT of the required terms (BF-02): accepting the
 // agreement never grants AI, research, cross-organisation, public/funder or external-exchange use.
 function polSeedText(g) {
@@ -273,7 +303,8 @@ function polSeedText(g) {
   const use =
     'AI processing, research and evaluation, cross-organisation sharing, public or funder release and external-system exchange are five separate optional choices. You make each one yourself, after accepting, and can change it at any time. Saying no never blocks the core collaboration features: your pathway, Circles, Rope Teams, tasks and evidence keep working. Only a pathway step that itself needs a permission waits for it, and it tells you why.' +
     (g.ver === 2 || v3 ? ' AI only drafts, and every draft stays a draft until a person accepts it.' : '') +
-    (v3 ? ' New in this version: research use of anonymised reflections is part of the separate Research and evaluation choice. If you have not granted it, your reflections are not used.' : '');
+    (v3 ? ' New in this version: research use of anonymised reflections is part of the separate Research and evaluation choice. If you have not granted it, your reflections are not used.' : '') +
+    (g.type === 'Participant Agreement' && g.ctx === 'c2' && g.ver >= 2 ? ' Photos at Riverside Seva Trust community events: you are asked before each event whether you may appear in photos. A photo is never shared outside the Trust without your separate public or funder release choice.' : '');
   const rights = 'You can correct information, grant, decline or withdraw any optional purpose, export your authorised records, appeal a decision and request deletion at any time — including while an agreement update is waiting for you.';
   return [
     '## About this agreement',
@@ -294,19 +325,39 @@ function polSeedText(g) {
 // place of the work screen; the menu stays usable and own records, consent, correction, appeal, export, Help and
 // Report a concern stay open.
 function policyGate(g) {
-  const prev = polPrev(g);
+  const st = agrState(asg()) || { st: AGR_NA, prior: null };
+  const pr = st.prior && byId('agreements', st.prior.ag);
+  // compare with the version this person last accepted when there is one, else with the previous published version
+  const prev = pr || polPrev(g);
   const cmp = UI.tab.agrCmp === g.id;
+  const re = st.st === AGR_RE;
   const links = [['privacy', 'My records & consent'], ['profile', 'Profile'], ['help', 'Help & support'], ['incidents', 'Report a concern']];
-  return `${head('Agreement update to review', `${h(g.type)} v${g.ver} took effect on ${fmt(g.effective)} in ${h(ctxName(g.ctx))}.`)}
-  ${banner('warn', 'Participation in this context is paused until you review it', 'Only the work areas of this context wait for your answer. Your records, consent choices, correction, appeal, export, Help and Report a concern stay available.')}
+  return `${head(re ? 'Re-acceptance required' : 'Agreement to accept', `${h(g.type)} v${g.ver} took effect on ${fmt(g.effective)} in ${h(ctxName(g.ctx))}.${re ? ' It is a material change to terms you accepted, so it needs your acceptance of this exact version.' : ''}`)}
+  ${banner('warn', 'Participation in this context is paused until you accept', 'Only the work areas of ' + h(ctxName(g.ctx)) + ' wait for your answer. Your records, consent choices, correction, appeal, export, Help and Report a concern stay available. Your agreements in other contexts are not affected.')}
   <div class="row wrap pgate-rights">${links.map(([r, l]) => B(ic('chevr', 14) + l, 'go', { r }, 'btn-s btn-sm')).join('')}</div>
-  <section class="card col" style="gap:16px"><div class="kv"><div class="col"><span class="cap">Policy</span><b>${h(g.type)}</b></div><div class="col"><span class="cap">Version</span><b>v${g.ver}</b></div><div class="col"><span class="cap">Effective</span><b>${fmt(g.effective)}</b></div></div>
-  <div class="row wrap" style="gap:8px">${B(ic('download', 16) + 'Download policy', 'polDownload', { id: g.id })}${prev ? B(ic('eye', 16) + (cmp ? 'Hide differences' : 'Compare with previous policy'), 'agrCmp', { id: g.id }, 'btn-s btn-sm', `aria-expanded="${cmp}"`) : ''}</div>
-  ${cmp ? `<section class="col" style="gap:8px"><h3 class="h3">What changed since v${prev.ver}</h3>${g.summary ? `<p class="muted">${h(g.summary)}</p>` : ''}${polDiffHtml(prev, g)}</section>` : ''}
-  <section class="col pgate-pol"><h3 class="h3">Current policy</h3>${polBody(g)}</section>
+  <section class="card col" style="gap:16px"><div class="kv"><div class="col"><span class="cap">Agreement</span><b>${h(g.type)}</b></div><div class="col"><span class="cap">Version</span><b>v${g.ver}</b> ${g.material ? pill('Material change') : ''}</div><div class="col"><span class="cap">Effective</span><b>${fmt(g.effective)}</b></div><div class="col"><span class="cap">Your status</span>${pill(st.st)}</div></div>
+  ${pr ? banner('info', `Your acceptance of v${pr.ver} stays on record`, `You accepted ${h(g.type)} v${pr.ver} on ${fmt(st.prior.at)} (receipt ${h(st.prior.receipt)}). That record is kept as it is: it shows which terms governed your participation until now. Nothing you agreed to or chose earlier is changed or deleted.`) : ''}
+  ${prev ? `<section class="col pgate-sum" style="gap:8px"><h3 class="h3">What changed since v${prev.ver}${pr ? ' (the version you accepted)' : ''}</h3>${g.summary ? `<p><b>In short:</b> ${h(g.summary)}</p>` : ''}${polClauseHtml(prev, g)}</section>` : ''}
+  <div class="row wrap" style="gap:8px">${B(ic('download', 16) + 'Download v' + g.ver, 'polDownload', { id: g.id })}${prev ? B(ic('eye', 16) + (cmp ? 'Hide word-by-word comparison' : 'Show word-by-word comparison'), 'agrCmp', { id: g.id }, 'btn-s btn-sm', `aria-expanded="${cmp}"`) : ''}</div>
+  ${cmp ? `<section class="col" style="gap:8px">${polDiffHtml(prev, g)}</section>` : ''}
+  <details class="pgate-pol"><summary class="h3">Read the full v${g.ver} text</summary><div class="col" style="margin-top:8px">${polBody(g)}</div></details>
   ${banner('info', 'Your optional permissions are unchanged', 'Accepting this agreement does not switch on AI, research, cross-organisation sharing, public/funder release or external exchange. Change those any time in My records & consent.')}
-  <form data-f="agr" class="col" novalidate><input type="hidden" name="g" value="${g.id}"><input type="hidden" name="mode" value="update">${fi('agr', 'a1', `I have read and accept <b>${h(g.type)} v${g.ver}</b>.`, { type: 'checkbox', req: true })}<div class="actions">${B('Not now', 'go', { r: 'privacy' }, 'btn-s')}<button class="btn btn-p" type="submit">Accept and continue</button></div></form></section>`;
+  <form data-f="agr" class="col" novalidate><input type="hidden" name="g" value="${g.id}"><input type="hidden" name="mode" value="update">${fi('agr', 'a1', `I have read and accept <b>${h(g.type)} v${g.ver}</b>.`, { type: 'checkbox', req: true })}<span class="help">You get a dated receipt for v${g.ver}. ${pr ? 'Your v' + pr.ver + ' receipt is kept alongside it.' : ''}</span><div class="actions">${B('Not now', 'agrLater', { id: g.id }, 'btn-s')}<button class="btn btn-p" type="submit">Accept v${g.ver} and continue</button></div></form></section>`;
 }
+// "Not now" is recorded, not silent: the person stays Re-acceptance required (or Not accepted) for this version.
+A.agrLater = d => {
+  const g = byId('agreements', d.id);
+  const st = agrState(asg());
+  if (g) {
+    audit('Agreement acceptance deferred', g.id, `${g.type} v${g.ver} · ${st ? st.st : AGR_NA}`);
+    const c = (S.consents[myId()] = S.consents[myId()] || { history: [] });
+    (c.history = c.history || []).push({ at: now(), t: `Did not accept ${g.type} v${g.ver} yet (${ctxName(g.ctx)}). Participation there stays paused; earlier acceptances unchanged.` });
+  }
+  clearF('agr');
+  save();
+  toast('Not accepted yet. You can come back to it from My records & consent.', 'warn');
+  go('privacy', { tab: 'agr' });
+};
 function onbTop(cur, steps) {
   return `<header class="onb-top"><div class="row onb-brand"><span class="mark">${MARK(20)}</span><span class="wm hide-sm"><b>PHOENIX</b><span>Foundation</span></span></div><nav class="steps" aria-label="Onboarding progress">${steps.map((l, i) => `${i ? '<span class="sline"></span>' : ''}<div class="step ${i < cur ? 'done' : i === cur ? 'cur' : ''}"><span class="n">${i < cur ? ic('check', 14) : i + 1}</span><span class="st">${l}</span></div>`).join('')}</nav><div class="row">${roleChoices().length > 1 ? B('Switch role', 'switcher', {}, 'btn-g btn-sm') : ''}${B('Save and exit', 'logout', {}, 'btn-g btn-sm hide-sm')}</div></header>`;
 }
@@ -394,14 +445,18 @@ F.agr = d => {
     return render();
   const a = asg();
   const g = byId('agreements', d.g);
-  S.accepts.push({ pid: myId(), ag: g.id, at: now(), receipt: 'RCPT-' + uid(''), role: a.role });
+  // a new receipt for this exact version; any earlier acceptance stays on record untouched
+  const pr = agrPrior(myId(), g);
+  const pg = pr && byId('agreements', pr.ag);
+  if (!S.accepts.some(x => x.pid === myId() && x.ag === g.id))
+    S.accepts.push({ pid: myId(), ag: g.id, at: now(), receipt: 'RCPT-' + uid(''), role: a.role, ...(pr ? { reaccept: true, prev: pr.ag, from: pr.receipt } : {}) });
   a.onb.agreement = true;
   const c = (S.consents[myId()] = S.consents[myId()] || { history: [] });
-  (c.history = c.history || []).push({ at: now(), t: `Accepted ${g.type} v${g.ver} (required). Optional purposes unchanged.` });
-  audit(upd ? 'Policy update accepted' : 'Agreement accepted', g.id, g.type + ' v' + g.ver);
+  (c.history = c.history || []).push({ at: now(), t: pr ? `Re-accepted ${g.type} v${g.ver} (required). Earlier acceptance of v${pg.ver} on ${fmt(pr.at)} kept on record. Optional purposes unchanged.` : `Accepted ${g.type} v${g.ver} (required). Optional purposes unchanged.` });
+  audit(pr ? 'Agreement re-accepted' : upd ? 'Policy update accepted' : 'Agreement accepted', g.id, g.type + ' v' + g.ver + (pr ? ' · replaces v' + pg.ver + ' acceptance ' + pr.receipt + ' (kept)' : ''));
   clearF('agr');
   UI.p = upd ? UI.p : {};
-  toast(upd ? 'Thank you. The updated policy is accepted.' : 'Agreement accepted. Receipt stored.');
+  toast(pr ? `Thank you. v${g.ver} is accepted; your v${pg.ver} receipt is kept.` : upd ? 'Thank you. The agreement is accepted.' : 'Agreement accepted. Receipt stored.');
   ok();
 };
 A.agrCmp = d => {

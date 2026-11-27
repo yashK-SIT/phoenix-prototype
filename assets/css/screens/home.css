@@ -1480,6 +1480,20 @@ button.pw-pick-i:hover {
 .auth-card.wide + .auth-foot {
   width: min(600px, 100%);
 }
+.auth-docs {
+  width: min(440px, 100%);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s-2);
+}
+.auth-card.wide ~ .auth-docs {
+  width: min(600px, 100%);
+}
+@media (max-width: 420px) {
+  .auth-docs {
+    grid-template-columns: 1fr;
+  }
+}
 .auth-demo {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);

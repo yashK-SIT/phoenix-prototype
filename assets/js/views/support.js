@@ -440,6 +440,8 @@ function migrate() {
   // policies carry structured text; optional purposes always stay separate from the required agreement (BF-02)
   S.agreements.forEach((g) => {
     if (!g.text) g.text = polSeedText(g);
+    // Riverside Participant Agreement v2: the stored wording must contain the photo clause its summary describes (JF-14)
+    if (g.id === "g12" && !/Photos at Riverside/.test(g.text)) g.text = polSeedText(g);
   });
   // Purpose Compass questions are fixed (onboarding.js compassQs); earlier stored edits are dropped.
   delete S.compassQs;

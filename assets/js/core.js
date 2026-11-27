@@ -342,6 +342,77 @@ const reaccept = () => {
   if (!g) return null;
   return S.accepts.some((x) => x.pid === a.pid && x.ag === g.id) ? null : g;
 };
+// JF-14 agreement versioning. An agreement version moves Draft -> Active -> Superseded or Retired (a version published
+// for a future date is Scheduled until then). Each person is recorded against the exact version in force:
+// Not accepted -> Accepted -> Re-acceptance required (after a material change). Earlier acceptances are never
+// removed or rewritten; they stay on record with their own receipt.
+const AGR_NA = "Not accepted",
+  AGR_OK = "Accepted",
+  AGR_RE = "Re-acceptance required";
+const agrSame = (x, g) => x.type === g.type && x.ctx === g.ctx;
+// The person's most recent acceptance of an earlier version of the same agreement (their prior consent).
+const agrPrior = (pid, g) =>
+  S.accepts
+    .filter((x) => {
+      const o = byId("agreements", x.ag);
+      return x.pid === pid && o && agrSame(o, g) && o.ver < g.ver;
+    })
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
+// State of one role assignment against the version in force in its context, or null when no agreement applies.
+function agrState(a) {
+  if (!a) return null;
+  const g = agrFor(a.ctx, roleBase(a.role));
+  if (!g) return null;
+  const cur = S.accepts.find((x) => x.pid === a.pid && x.ag === g.id) || null;
+  const prior = agrPrior(a.pid, g);
+  return { g, cur, prior, st: cur ? AGR_OK : prior ? AGR_RE : AGR_NA };
+}
+// A version comes into force: earlier Active versions become Superseded. After a non-material change, every person
+// who had accepted the version it replaces keeps an Accepted state through a new receipt that points to that
+// acceptance. After a material change nobody is carried forward: each person must re-accept this exact version
+// before taking part again. Everyone affected is told which applies.
+function agrActivate(g) {
+  const prev = S.agreements.filter((x) => agrSame(x, g) && x.id !== g.id && x.status === "Active");
+  prev.forEach((x) => {
+    x.status = "Superseded";
+    x.supersededBy = g.id;
+    x.supersededAt = now();
+  });
+  g.status = "Active";
+  g.activated = now();
+  const aff = S.assign.filter((a) => a.ctx === g.ctx && a.status === "Active" && g.roles.includes(roleBase(a.role)));
+  let carried = 0;
+  aff.forEach((a) => {
+    const pr = agrPrior(a.pid, g);
+    if (!g.material && pr && !S.accepts.some((x) => x.pid === a.pid && x.ag === g.id)) {
+      S.accepts.push({ pid: a.pid, ag: g.id, at: now(), receipt: "RCPT-" + uid(""), role: a.role, carried: pr.ag, from: pr.receipt });
+      carried++;
+      notify(a.pid, `${g.type} v${g.ver} is now in effect. It is a minor change, so your acceptance carries forward. No action needed.`, "privacy", { tab: "agr" }, a.id);
+    } else if (g.material && pr) {
+      notify(a.pid, `Re-acceptance required: ${g.type} v${g.ver} changes terms you accepted. Review what changed to continue in ${ctxName(g.ctx)}.`, "home", {}, a.id);
+    } else if (!S.accepts.some((x) => x.pid === a.pid && x.ag === g.id)) {
+      notify(a.pid, `${g.type} v${g.ver} is now in effect. Review and accept it to take part in ${ctxName(g.ctx)}.`, "home", {}, a.id);
+    }
+  });
+  audit(
+    "Agreement version in effect",
+    g.id,
+    `${g.type} v${g.ver} · ${g.material ? "material change: " + aff.filter((a) => !S.accepts.some((x) => x.pid === a.pid && x.ag === g.id)).length + " must re-accept" : "minor change: " + carried + " acceptance(s) carried forward"}`,
+  );
+  return { aff, carried };
+}
+// A Scheduled version takes effect on its effective date (checked before every signed-in render).
+function agrTick() {
+  let ch = false;
+  S.agreements
+    .filter((g) => g.status === "Scheduled" && g.effective <= today())
+    .sort((a, b) => a.ver - b.ver)
+    .forEach((g) => {
+      agrActivate(g);
+      ch = true;
+    });
+  if (ch) save();
+}
 // While a material agreement change waits for re-acceptance, only participation is paused. Own records, consent,
 // correction, appeal, export, help and concern routes stay open (onboarding route E).
 const RIGHTS_ROUTES = [
@@ -452,6 +523,8 @@ const SC = {
   Closed: "p-grey",
   Archived: "p-grey",
   Superseded: "p-grey",
+  Retired: "p-grey",
+  Scheduled: "p-navy",
   Expired: "p-grey",
   Withdrawn: "p-red",
   Revoked: "p-red",
@@ -480,6 +553,10 @@ const SC = {
   Pending: "p-amber",
   "Pending role approval": "p-amber",
   "Re-acceptance required": "p-amber",
+  "Not accepted": "p-grey",
+  "Material change": "p-amber",
+  "Minor change": "p-grey",
+  "Carried forward": "p-teal",
   Grace: "p-amber",
   "On hold": "p-red",
   "Summary submitted": "p-amber",
@@ -1479,8 +1556,43 @@ function bottomnav() {
       "",
     )}<a href="#" class="bn" data-a="moreNav"><span class="bi">${ic("more", 20)}</span>More</a></nav>`;
 }
+// JF-19 hidden versus locked. Two answers, never mixed:
+// - Hidden: a record whose existence is sensitive (a Private project, Rope Team content, someone else's evidence,
+//   draft or Match Brief) gets exactly the answer a missing record gets, so a direct link confirms nothing: no
+//   name, count, owner or context. The attempt is still recorded.
+// - Locked: an area or action that is not sensitive (a module outside your role, approving evidence without the
+//   Reviewer bundle) says plainly why it is unavailable and where to ask. Asking changes nothing by itself; the
+//   guard still refuses the action and the route until someone with authority grants it.
+function notFound(icon, title, why, text = "", act = "") {
+  audit("Access denied", UI.route + (UI.p.id ? " " + UI.p.id : ""), why, "denied");
+  return empty(icon, title, text, act);
+}
+// Who decides access for the person signed in: the Organization Admin of the context, or for an Organization
+// Admin, the Platform Administrator (same routing as Help & support).
+const accessOwner = () => (routeTo() === "platform" ? "the Platform Administrator" : "the Organization Admin of " + ctxName(ctxId()));
+// The request route: a Help & support request, prefilled, that the person reviews and sends themselves.
+const reqAccessBtn = (label, what, cls = "btn-s btn-sm") =>
+  role() === "T" ? "" : B(ic("send", 14) + label, "reqAccess", { what }, cls);
+// A locked action: shown, not usable, with the reason in plain words and where to ask.
+const lockedAct = (label, why, req = "") =>
+  `<div class="locked-act"><button type="button" class="btn btn-s btn-sm" aria-disabled="true" disabled title="${h(why)}">${ic("lock", 14)}${label}</button><p class="cap">${why}</p>${req ? `<div class="row wrap" style="gap:8px">${req}</div>` : ""}</div>`;
+// Why the Reviewer bundle is not usable right now, in plain words (JF-56 active window).
+function reviewerWhy() {
+  const a = asg();
+  const st = (a && (a.bundles || []).includes("Reviewer") && bundleState(a, "Reviewer")) || "";
+  const w = bundleWin(a, "Reviewer") || {};
+  return st === "Not yet active"
+    ? `Your Reviewer access starts on ${fmt(w.from)}. Until then you can comment on evidence, not approve it.`
+    : st === "Expired"
+      ? `Your Reviewer access ended on ${fmt(w.until)}. You can comment on evidence, not approve it.`
+      : st === "No dates"
+        ? "Your Reviewer access has no active dates yet, so it does not apply. You can comment on evidence, not approve it."
+        : "Approving evidence needs Reviewer access, which your role does not include. You can comment on evidence, not approve it.";
+}
+const reviewerLock = (label = "Approve evidence") =>
+  lockedAct(label, reviewerWhy() + " " + h(accessOwner()[0].toUpperCase() + accessOwner().slice(1)) + " grants Reviewer access.", reqAccessBtn("Request Reviewer access", "Reviewer"));
 function deniedView(m) {
-  return `<div class="denied card"><span class="tile t-soft" style="width:56px;height:56px;margin:0 auto">${ic("lock", 24)}</span><h1 class="h2" style="margin-top:12px">You do not have access to this area</h1><p class="muted" style="margin-top:8px">Your effective permission for <b>${h(m)}</b> as ${ROLE[role()]} in ${h(ctx()?.name)} is: <b>${LV[lvl(m)] || "no access"}</b>.</p><p class="cap" style="margin-top:8px">Effective permission = identity + scoped role + context + mandate + object permission + consent + lifecycle state + entitlement. This attempt has been recorded.</p><div style="margin-top:16px">${B("Back to My PHOENIX", "go", { r: "home" }, "btn-p")}</div></div>`;
+  return `<div class="denied card"><span class="tile t-soft" style="width:56px;height:56px;margin:0 auto">${ic("lock", 24)}</span><h1 class="h2" style="margin-top:12px">This area is not part of your role</h1><p class="muted" style="margin-top:8px">You are working as <b>${h(ROLE[role()])}</b> in ${h(ctx()?.name)}. That role does not include <b>${h(m)}</b>${lvl(m) !== "-" ? ` (it allows ${h(LV[lvl(m)])})` : ""}.</p><p class="cap" style="margin-top:8px">If you need it for your work, ask ${h(accessOwner())}. Nothing changes until they grant it. This attempt has been recorded.</p><div class="row wrap" style="gap:8px;justify-content:center;margin-top:16px">${B("Back to My PHOENIX", "go", { r: "home" }, "btn-p")}${reqAccessBtn("Ask for access", m)}</div></div>`;
 }
 // ---- deep links and notices are re-checked against the active context (BF-01)
 const CTX_OBJ = {
@@ -1508,6 +1620,8 @@ function ctxObj() {
 }
 function ctxGateView(o) {
   const mine = roleChoices().filter((x) => x.ctx === o.ctx);
+  // JF-19: with no role in that context, the item is hidden: same answer as a missing record, no context named.
+  if (!mine.length) return empty("lock", "Not found", "It may have been removed, or you may not have access to it.", B("Back to My PHOENIX", "go", { r: "home" }));
   const ok_ = mine.filter(asgUsable);
   return `<div class="denied card"><span class="tile t-soft" style="width:56px;height:56px;margin:0 auto">${ic("building", 24)}</span><h1 class="h2" style="margin-top:12px">This item belongs to ${h(ctxName(o.ctx))}</h1><p class="muted" style="margin-top:8px">You are working as <b>${h(asgLabel(asg()))}</b>. Items from another context open only after you switch to an active role there. Nothing from this item was loaded.</p>${
     ok_.length

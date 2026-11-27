@@ -552,15 +552,15 @@ route("documents", "any", () => {
       "It may have been removed.",
       docBack(),
     );
-  if (p && !docCanOpen(p)) {
-    audit(
-      "Access denied",
-      "documents " + p.id,
+  // JF-19: a Private project's existence is sensitive, so outside its team it gets the missing-project answer
+  if (p && !docCanOpen(p))
+    return notFound(
+      "folder",
+      "Project not found",
       "Private project; not in the project team",
-      "denied",
+      "It may have been removed.",
+      docBack(),
     );
-    return `<div class="denied card"><span class="tile t-soft" style="width:56px;height:56px;margin:0 auto">${ic("lock", 24)}</span><h1 class="h2" style="margin-top:12px">This project is Private</h1><p class="muted" style="margin-top:8px">Only its team can open its documents: the project owner, its steward and the members of its Circle, Rope Team and ${DOC_ROOM}.</p><div style="margin-top:16px">${docBack()}</div></div>`;
-  }
   return p ? docProjectView(p) : docListView();
 });
 function docListView() {

@@ -448,6 +448,7 @@ function returnsCard(o) {
 }
 // ---- maintenance run before every signed-in render
 function tick() {
+  agrTick(); // scheduled agreement versions take effect on their effective date (core.js, JF-14)
   if (typeof expireCards === "function") expireCards();
   pubTick(); // publication votes close at their closing time (publish.js)
   S.circles.forEach((c) =>

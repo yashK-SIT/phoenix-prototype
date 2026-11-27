@@ -251,6 +251,20 @@ route('help', 'any', () => {
     )
   );
 });
+// JF-19 request route for a locked area or action: opens Help & support with a prefilled request that the person
+// reviews and sends. It goes to whoever decides access (sqDesk); sending it grants nothing by itself.
+A.reqAccess = d => {
+  const what = d.what === 'Reviewer' ? 'Reviewer access (approving evidence)' : 'access to ' + d.what;
+  UI.form.helpq = { cat: 'Access or sign-in', t: `Please consider giving me ${what} as ${ROLE[role()]} in ${ctxName(ctxId())}. I need it for: ` };
+  delete UI.err.helpq;
+  go('help');
+  const t = document.getElementById('helpq_t');
+  if (t) {
+    t.scrollIntoView({ block: 'center' });
+    t.focus({ preventScroll: true });
+    t.setSelectionRange(t.value.length, t.value.length);
+  }
+};
 A.sqFocus = () => {
   const t = document.getElementById('helpq_cat');
   if (t) {
@@ -514,7 +528,7 @@ route('inbox', 'any', () => {
   const reviewer = hasB('Reviewer');
   return (
     head('Review inbox', `Items assigned to you as ${h(asgLabel(asg()))}. Nothing here is a general programme queue.`) +
-    (role() === 'F' && !reviewer ? banner('info', 'Evidence approval is not part of your role', 'Approving evidence needs the Reviewer bundle. As Facilitator / Steward you review projects, pathways and Match Briefs you are assigned to; you can comment on evidence, not approve it.') : '') +
+    (role() === 'F' && !reviewer ? card('Evidence approval', 'As Facilitator / Steward you review projects, pathways and Match Briefs you are assigned to.', reviewerLock()) : '') +
     card(
       'Assigned to you',
       items.length + ' item' + (items.length === 1 ? '' : 's'),

@@ -136,6 +136,22 @@ A tenant is a context (an organization's programme or cohort). A person's member
 - **Seed.** No seeded account starts with more than one membership except Kofi Mensah, whose Riverside Seva Trust membership comes from an accepted tenant invitation (JF-10 example, see 0.15); the earlier Riverside Seva Trust memberships of Mary and Samuel were removed, so every switch comes from an accepted tenant invitation. Zainab Bello (zainab@demo.phoenix) is Organization Admin of Women's Enterprise Network. She has invited Mary (Participant) and Samuel (Mentor), both Pending; Priya's invitation to Zainab (Excelsior, Facilitator) was Rejected.
 - **Not built:** Platform Administrator delegation of cross-tenant member management; a person choosing a different primary organization.
 
+## 0.16 Hidden versus locked (JF-19)
+
+Two answers, never mixed:
+
+| Case | When | What the person sees |
+| --- | --- | --- |
+| **Hidden** | The record's existence is sensitive: Rope Team content and private mentor notes, a Private project, someone else's project, evidence, draft Opportunity Card or Match Brief, an Action Room you have no part in, an item in a context where you hold no role | Not listed or counted anywhere. A direct link gets exactly the answer a missing record gets ("Not found" / "Project not found"): no name, owner, context or count. The attempt is audited as a denial (`notFound`, `core.js`). |
+| **Locked** | The feature is not sensitive: an area outside your role, approving evidence without active Reviewer access | A locked control or panel with the reason in plain words and a request route: **Request Reviewer access** / **Ask for access** opens Help & support with a prefilled "Access or sign-in" request to whoever decides access (the Organization Admin of the context; for an Organization Admin, the Platform Administrator). Sending it grants nothing by itself. |
+
+Both routes still refuse unauthorised direct URLs and actions: hidden routes answer "Not found"; locked actions stay refused by their guard (`G`, `guards.js`) until access is granted.
+
+- **Locked Reviewer action** (`reviewerLock`): evidence detail (Review card), Review inbox (Evidence approval card) and Facilitator home (Milestone evidence). The reason follows the Reviewer window (JF-56): not included in your role, starts on a date, ended on a date, or has no active dates.
+- **Locked area** (`deniedView`): "This area is not part of your role", the role and context, what the role allows there, who to ask, **Back to My PHOENIX** and **Ask for access**.
+- **Fixed:** the Action Room access check (`!r === "A"`) never refused anyone, so any signed-in person could open any room by its link. It now hides the room from anyone who is not a member, invited, an Organization Admin, its milestone Steward, the reviewing creator or the project owner.
+- **Changed to hidden:** Documents for a Private project (was "This project is Private"), project detail and requirements for someone else's project, evidence, Rope Team Harvests before release, Opportunity Cards (draft or editing), Match Briefs, and an item in a context where you hold no role (was the context name and "You have no role in that context").
+
 ## 0.15 Account, membership and role state (JF-10, BF-01 / BF-29)
 
 Three states are kept apart, each with its own authorised action. A role can be used for work only when all three allow it (and its context is not suspended).
@@ -155,7 +171,7 @@ Three states are kept apart, each with its own authorised action. A role can be 
 
 ## 0.8 Recommend Pathways (WSS clarification 1)
 
-**Authority.** Participant: choose an approved template, request a recommendation, draft a custom pathway, accept / ask for changes / decline a recommendation. Facilitator: recommend to participants in their context. Circle Steward (a Facilitator who facilitates a Circle the participant belongs to): recommend and optionally connect the pathway to that Circle. Mentor: recommend only to participants in their own Rope Teams. Organization Admin: manages the template library; does not need to assign reviewers. Reviewer (bundle): approves custom pathways and adaptations outside a template’s rules. PHOENIX/AI: not used to draft pathways in this prototype. The former "AI or custom" mode label was a label only and is now **3 · Custom pathway** (JF-23: relabelled rather than implemented); anything AI-drafted would follow the custom route.
+**Authority.** Participant: choose an approved template, request a recommendation, draft a custom pathway, accept / request changes / decline a recommendation. Facilitator: recommend to participants in their context. Circle Steward (a Facilitator who facilitates a Circle the participant belongs to): recommend and optionally connect the pathway to that Circle. Mentor: recommend only to participants in their own Rope Teams. Organization Admin: manages the template library; does not need to assign reviewers. Reviewer (bundle): approves custom pathways and adaptations outside a template’s rules. PHOENIX/AI: not used to draft pathways in this prototype. The former "AI or custom" mode label was a label only and is now **3 · Custom pathway** (JF-23: relabelled rather than implemented); anything AI-drafted would follow the custom route.
 
 **Routes.**
 
@@ -169,7 +185,19 @@ Three states are kept apart, each with its own authorised action. A role can be 
 
 **JF-23 baseline correction.** The route depends only on what is recommended, never on the recommender's role: the earlier Facilitator / Circle Steward exemption is removed. A Reviewer's approval is recorded on the pathway (`approvedBy`, `approvedAt`), and the participant's **Accept** is refused for a custom or out-of-rules pathway without it, whatever the screen shows. A Reviewer never approves a pathway they recommended or one for themselves. A revision or a new version needs a fresh approval. Stored data: a custom or out-of-rules pathway that had been sent to the participant without approval (under the old exemption) and not yet accepted goes back to the Reviewer queue with a note in its activity log; one already accepted before this change stays as it is. Alternative (owner decision): if WSS confirms the Facilitator exemption explicitly, it is one line (`pwSends` in `views/profile.js`).
 
-Alternative branches: Recommended → Declined (reason shared with the recommender; no loss of platform access); Recommended → Ask for changes → revised → re-recommended (re-checked against the template rules) → Accepted.
+Alternative branches: Recommended → Declined (reason shared with the recommender; no loss of platform access); Recommended → Request changes → revised → re-recommended (re-checked against the template rules) → Accepted.
+
+**JF-24 frozen action vocabulary.** A recommendation is an offer of help, never an assignment.
+
+| Who | Action | Result |
+| --- | --- | --- |
+| Facilitator, Circle Steward, Mentor | **Recommend** a pathway, or **Propose** a changed version of a current one | Recommended (acceptance tag "Proposed"); a Reviewer first where the route needs one |
+| Reviewer | **Approve**, **Request clarification**, **Reject** (review decision, not the participant's) | Approval of someone else's pathway sends it to the participant as a recommendation; it never makes it Current |
+| Participant | **Accept** | Current (the earlier Current version → Superseded) |
+| Participant | **Request changes** | Back to the recommender (acceptance "Proposed — changes requested"); revised and recommended again |
+| Participant | **Decline** | Declined, reason shared with the recommender; any current pathway and every other module, record and account access stay as they are |
+
+Current only after the participant's acceptance and any required review. The only exception is the participant's own choice (their own unchanged template, or their own pathway once a Reviewer approves it). A Mentor's or Facilitator's suggestion, including a prior-evidence suggestion for a step, stays advisory until the participant acts. The participant's "no" is **Declined** everywhere (button, tag, request status, notices, audit "Pathway declined by participant"); stored requests marked "Rejected" after a participant's decline are relabelled Declined on load. Fixed: an unused handler (`pwReview`) could set a recommended pathway straight to Current; it now goes through the Reviewer decision (`pwDec`), which only recommends.
 
 **Adaptation rules — Assumed rule.** WSS did not define the "permitted adaptation envelope". The prototype assumes: every Mandatory template step is kept with the same wording and stays Mandatory; Optional and Conditional steps may be added, removed or reworded; 3–5 steps in total. Pressing **Check adaptation rules** in the recommend form shows whether the adaptation is inside or outside the rules. Needs WSS confirmation; the form labels it "assumed rule, pending WSS confirmation". The rule lives in one function (`pwEnvelope`), used by every route.
 
@@ -544,7 +572,7 @@ A fourth pack "Fourth pack (extensibility)" exists in **Draft** and can be activ
 | Match Briefs                                      | One in steward review, one awaiting consent, one blocked (no matching consent)                                                 | Steward decision, consent, "do not introduce yet"                                                       |
 | Evidence                                          | Approved E2, Submitted E0, Needs Revision E1, Approved E4 with funder release                                                  | Review, release, disclosure review                                                                      |
 | Invitations                                       | Pending, Expired, Revoked, Accepted, Pending (existing email), Resent                                                          | Invitation lifecycle; demo invitation codes on the Invitation screen                                    |
-| Agreement "Participant Agreement v3"              | Draft, material change                                                                                                         | Publishing a material change forces re-acceptance                                                       |
+| Agreement "Participant Agreement v3"              | Scheduled for 1 Nov 2026, material change; becomes Active on first signed-in render after that date (v2 → Superseded)        | Excelsior participants who accepted v2 are Re-acceptance required; v2 receipts kept                     |
 | Incident in1                                      | Under review                                                                                                                   | Incident workflow                                                                                       |
 | Payment events                                    | Includes a duplicate webhook                                                                                                   | Webhook de-duplication, reconciliation                                                                  |
 
@@ -941,6 +969,32 @@ Steps: **Account** (always done) → **Agreement** → **Permissions** → **Pro
 
 If no Active agreement exists for that role and context, the step is skipped automatically.
 
+### Agreement versioning and re-acceptance (JF-14)
+
+Each agreement is a versioned object: **Draft → Active → Superseded** (a newer version takes effect) or **Retired** (withdrawn by the Platform Administrator). A version published with a future effective date is **Scheduled**: announced, gating nothing, and promoted to Active automatically on its effective date (earlier Active version → Superseded).
+
+Each person is recorded against the **exact version** in force for each role assignment:
+
+| Person state           | When                                                                                     |
+| ---------------------- | ---------------------------------------------------------------------------------------- |
+| Not accepted           | No acceptance of this agreement, in any version                                          |
+| Accepted               | An acceptance receipt for this exact version (own acceptance, or carried forward after a minor change) |
+| Re-acceptance required | A material version is in force and the person accepted only an earlier version          |
+
+Earlier acceptances are never removed or rewritten: each keeps its receipt, and the new receipt references the one it follows (`reaccept`/`prev`, or `carried` for a minor change).
+
+**Re-acceptance screen** (shown in place of any work screen in the affected context while the person is Not accepted or Re-acceptance required; rights routes stay open):
+
+| Element                          | Behaviour                                                                                                                         |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Heading                          | "Re-acceptance required" (or "Agreement to accept" when nothing was accepted before), version, effective date, "Material change" pill, "Your status" pill |
+| Prior acceptance banner          | "Your acceptance of vN stays on record" with date and receipt: the earlier record is not changed or deleted                      |
+| What changed since vN            | Shown by default. **In short:** the Administrator's plain-language summary, then a clause-by-clause list (New clause / Clause changed / Clause removed) quoting the sentences that are new ("Now also says") or gone ("No longer says"). Compared with the version the person last accepted |
+| Show word-by-word comparison     | Toggles the detailed diff                                                                                                         |
+| Read the full vN text            | Expandable full text                                                                                                              |
+| Accept vN and continue           | Required tick; new receipt; consent history "Re-accepted … Earlier acceptance of vN on <date> kept on record"; audit "Agreement re-accepted" |
+| Not now                          | Recorded (audit "Agreement acceptance deferred" + consent history line); opens My records & consent → Agreements; participation stays paused |
+
 ### Step 3 — Permissions (consent)
 
 "Needed to run the service" (Name/email/sign-in; Role and context — Required). **Optional purposes**, each a toggle with explanation and Granted/Declined pill:
@@ -1015,7 +1069,7 @@ Each screen entry lists: **purpose · who can access · what it shows · fields 
 | Toasts                         | Bottom-centre; green (success), amber (warning), red (error/denied); auto-dismiss after 4.2 s; × to dismiss.                                                                                                                                                                                                                                                                                                                                                    |
 | Modals                         | Centered dialog with title and ×; closes on ×, Escape, or clicking the dim backdrop; first field focused; action row sticky at bottom on long forms.                                                                                                                                                                                                                                                                                                            |
 | Busy overlay                   | "Drafting a summary…" style spinner for simulated AI work.                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Access-denied panel            | "You do not have access to this area" with the effective permission text and **Back to My PHOENIX**; the attempt is audited.                                                                                                                                                                                                                                                                                                                                    |
+| Access-denied panel            | "This area is not part of your role": role, context, what the role allows there, who decides access, **Back to My PHOENIX** and **Ask for access** (prefilled Help & support request, JF-19); the attempt is audited.                                                                                                                                                                                                                                                                                                                                    |
 
 ## 5.1 My PHOENIX — `home`
 
@@ -1068,7 +1122,7 @@ All roles except Platform Administrator. Tabs:
 | Tab                       | Content                                                                                                                                                                                                                                                                                                                                       |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Permissions**           | Six optional purposes with toggle (Granted ↔ Withdrawn). Withdrawing AI cancels the person's queued/draft AI jobs (toast "N queued AI job(s) cancelled."); withdrawing matching adds a "No matching consent from <name>" blocker to open Match Briefs (granting removes it). Every change is notified and audited. **Consent history** table. |
-| **Agreements & receipts** | Re-acceptance banner (lists agreements needing re-acceptance in any context — "Switch to that context to review it"); table Agreement, Version, Context, Status, Accepted date, Receipt (button → toast "Downloaded").                                                                                                                        |
+| **Agreements & receipts** | Re-acceptance banner (agreements Not accepted or Re-acceptance required in any context). **Required agreements**: one row per role assignment — agreement and version in force, Material change pill, context and role, **Your status** (Not accepted / Accepted / Re-acceptance required), your last acceptance, Review and accept (current context) or "Switch to this context to review". **Acceptance history**: every acceptance ever recorded, including Superseded and Retired versions — Agreement, Version, Context, Version status, Recorded as (Accepted / Re-accepted after a material change / Carried forward from vN), Accepted date, Receipt. |
 | **Data held about me**    | Items, source, audiences, purpose (name/email, role/context, each claim, Purpose Compass, evidence count, consent settings). **Export my authorised records (JSON)** downloads `phoenix-my-records.json` (person, claims, compass, consents, evidence summary). **Request a correction** → Requests tab.                                      |
 | **Requests**              | Form: Request type (Correction, Permitted export, Deletion request, Withdraw from programme) + Details (both required) → **Submit request** notifies Organization Admins (Support & requests tab). **My requests** table with status (Open → Completed by admin).                                                                             |
 
@@ -1790,7 +1844,14 @@ Report (any role except T) → **Reported** (Incident/Safety Owners notified) �
 
 ## 8.16 Agreement publication and re-acceptance (F02)
 
-A → Agreements & consent → **Upload approved version** (type, context, effective date, summary, material checkbox) → Draft vN+1 → **Publish** → previous Active versions **Superseded**; if material (or first version) → affected people notified "Re-acceptance required" and, on next render, routed to the onboarding Agreement step for that context; if non-material → existing acceptances carried forward automatically (auto receipts). **Retire** (confirm) → Retired.
+T → Trust/Data: Policies → policy → **New version** (plain-language summary — required, **Material change** tick — on by default, effective date, text) → **Draft vN+1**. The draft card shows Material/Minor, the plain-language summary and the clause-level summary people will see, with a word-by-word comparison. **Publish** (confirmation states the consequence):
+
+- Effective date in the future → **Scheduled**; affected people notified; nothing gated until the date, then it activates as below.
+- Effective today or earlier → **Active**; previous Active version → **Superseded**.
+  - **Material**: nobody is carried forward; people who accepted an earlier version become **Re-acceptance required** and are notified; participation in that context pauses until they accept this exact version (rights routes stay open).
+  - **Minor**: everyone who accepted the version it replaces keeps **Accepted** through a new receipt marked "Carried forward from vN"; notified "no action needed"; nobody is paused.
+
+**Retire** (confirmation) → **Retired**: the agreement stops applying in that context; acceptance records and receipts are kept; affected people notified. The policy page also shows **People and acceptance of vN**: each affected person, their status for the exact version, the date and receipt of their acceptance, and the earlier acceptance kept.
 
 ## 8.17 Administration and configuration (F12)
 

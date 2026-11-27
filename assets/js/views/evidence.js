@@ -221,8 +221,8 @@ route('evidence', 'evidence', () => {
   if (UI.p.id) {
     const e = byId('evidence', UI.p.id);
     if (!e) return empty('award', 'Not found', '');
-    if (r === 'S') return deniedView('evidence');
-    if (!evVisible(e)) return deniedView('evidence');
+    // JF-19: evidence you may not see is hidden: same answer as missing evidence
+    if (r === 'S' || !evVisible(e)) return notFound('award', 'Not found', 'Evidence not visible to this person');
     return evDetail(e);
   }
   if (r === 'S') {
@@ -453,7 +453,7 @@ function evDetail(e) {
  <aside class="c4 col ev-side">${evMilestonesCard(e)}${rev && reviewable ? card('Review', 'Quality review only. Confidentiality and release are separate decisions; approval does not release it.', evReviewForm(e) + `<div class="ev-recuse">${B(ic('alert', 14) + 'Declare a conflict and recuse', 'evRecuse', { id: e.id }, 'btn-s btn-sm btn-block')}<p class="cap">If you have any interest in this evidence, recuse: it is logged and the item goes to another reviewer.</p></div>`, '', 'accent') : ''}
  ${!own && reviewable && auth && conflict ? card('Review', '', banner('warn', 'You cannot review this evidence', 'You ' + h(conflict) + '. It is reviewed by ' + (e.assignee && e.assignee !== myId() ? nm(e.assignee) : 'another eligible reviewer') + '.')) : ''}
  ${!own && reviewable && auth && !conflict && !mine ? card('Review', '', '<p class="cap">Assigned to ' + nm(e.assignee) + '. Only the assigned reviewer reviews it.</p>') : ''}
- ${!own && reviewable && !auth && role() === 'F' ? card('Review', '', '<p class="cap">Approving or rejecting evidence needs an active Evidence Review Authority (the Reviewer bundle, inside its active dates). You can comment on it.</p>') : ''}
+ ${!own && reviewable && !auth && role() === 'F' ? card('Review', '', reviewerLock('Approve or reject evidence')) : ''}
  ${own && e.review === 'Needs Revision' && e.lifecycle === 'Active' ? card('Revise and resubmit', 'History is kept.', B('Resubmit', 'evResub', { id: e.id }, 'btn-p btn-block')) : ''}
  ${own ? evReleaseCard(e, rr) : ''}
  ${own ? recordPurposesCard(e) : ''}
@@ -1351,10 +1351,10 @@ route('harvest', 'harvest', () => {
   const r = role();
   const o = byId('circles', x.scope) || byId('rooms', x.scope) || byId('ropes', x.scope);
   const mem = o ? memberOf(o) : x.personal === myId();
-  if (r === 'S') return deniedView('harvest');
-  // a Rope Team's Harvest is ROPE_TEAM_ONLY until released: members only, whatever the platform role
+  if (r === 'S') return notFound('sparkle', 'Not found', 'Harvest not visible to this role');
+  // a Rope Team's Harvest is ROPE_TEAM_ONLY until released: members only, whatever the platform role. JF-19: hidden.
   const rope = !!byId('ropes', x.scope);
-  if (rope && !mem && x.state !== 'Released') return deniedView('harvest');
+  if (rope && !mem && x.state !== 'Released') return notFound('sparkle', 'Not found', 'Outside the Rope Team privacy boundary');
   const comp = hvCompleter(x);
   const edit = ['Draft', 'Review'].includes(x.state) && (x.by === myId() || comp);
   const decideWhy = hvDecideWhy(x);
