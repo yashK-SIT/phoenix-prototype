@@ -44,7 +44,7 @@ const ctxNameOf = id => (S.contexts.find(c => c.id === id) || {}).name || '';
 function sponsorCleared() {
   const xs =
     typeof evReleasedTo === 'function'
-      ? evReleasedTo('Funder report')
+      ? evReleasedTo('Funder-safe')
       : S.evidence.filter(e => e.review === 'Approved' && /funder/i.test(e.release || ''));
   return xs.filter(e => e.review === 'Approved' && (e.lifecycle || 'Active') === 'Active');
 }
@@ -133,7 +133,7 @@ F.story = d => {
     ev: e.id,
     requester: myId(),
     kind: 'story',
-    aud: 'Funder report',
+    aud: 'Funder-safe',
     audience: 'Identifiable story for ' + org + ' · ' + d.use,
     purpose: d.why,
     status: 'Awaiting owner decision',

@@ -717,7 +717,7 @@ const evAggregate = () =>
       inCtx(e) &&
       (e.lifecycle || "Active") === "Active" &&
       (e.conf !== "Confidential" ||
-        (typeof evClear === "function" && !!evClear(e, "Organisation report"))),
+        (typeof evClear === "function" && !!evClear(e, "Internal"))),
   );
 // ---- JF-90 / BF-48: metric layers. Every metric belongs to exactly one of four labelled layers, and each layer is
 // read on its own. There is no composite coherence, impact or "overall" score anywhere, and no figure that combines

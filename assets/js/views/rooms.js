@@ -796,9 +796,12 @@ A.roomItem = (d) => {
     .map((m) => [m.pid, P(m.pid).name]);
   // A task can go to anyone on the team, including people invited who have not joined yet; they accept it once in.
   // Decisions and risks keep active members only.
+  // JF-48: self-assignment only where the project lead has enabled it (the lead may always take a task).
+  const selfOk = canSelfAssign(x);
   const team = x.members
     .filter((m) => ["Active", "Invited"].includes(m.status))
-    .map((m) => [m.pid, P(m.pid).name + (m.status === "Invited" ? " (invited)" : "")]);
+    .filter((m) => selfOk || m.pid !== myId())
+    .map((m) => [m.pid, P(m.pid).name + (m.status === "Invited" ? " (invited)" : "") + (m.pid === myId() ? " (me)" : "")]);
   modal(
     {
       tasks: isLead(x) || role() === "A" ? "Create task" : "Propose task",
@@ -810,7 +813,7 @@ A.roomItem = (d) => {
       wins: "Record a visible win",
     }[k],
     () =>
-      `<form data-f="ri" class="col" style="gap:14px" novalidate><input type="hidden" name="r" value="${x.id}"><input type="hidden" name="k" value="${k}"><input type="hidden" name="st" value="${d.st || ""}"><input type="hidden" name="ms" value="${h(d.ms || "")}">${msFor ? banner("info", "For sponsor milestone " + msFor.sp.n, h(msFor.t) + " · " + h(spClip(msFor.sp.deliv, 160))) : ""}${fi("ri", "t", k === "deps" ? "Dependent activity / resource" : "Title", { req: true })}${["tasks", "decisions", "risks"].includes(k) ? fi("ri", "owner", k === "tasks" ? "Assignee" : "Owner", { type: "select", req: true, opts: k === "tasks" ? team : mem, value: d.owner || myId(), help: k === "tasks" ? "Anyone on this " + WL() + "’s team, including invited members who have not joined yet." : "" }) : ""}${["tasks", "milestones"].includes(k) ? fi("ri", "due", "Due date", { type: "date", req: true }) : ""}${k === "tasks" ? fi("ri", "prio", "Priority", { type: "select", opts: TASK_PRIOS, value: "Medium" }) + fi("ri", "desc", "Description", { type: "textarea", rows: 3 }) + msel("ri", "partners", "Collaborators / contributors", roomActive(x).map((m) => ({ pid: m.pid, sub: spaceRole("rooms", x, m.pid) || "" })), [], { help: "People who contribute to this deliverable besides the assignee." }) + fi("ri", "req", "Required deliverable — must be done before evidence upload and the Learning Harvest", { type: "checkbox", value: "yes" }) : ""}${k === "deps" ? fi("ri", "on", "Depends on (party)", { req: true }) : ""}${k === "resources" ? fi("ri", "from", "Provided by", { req: true }) : ""}<div class="actions"><span></span><button class="btn btn-p" type="submit">Save</button></div></form>`,
+      `<form data-f="ri" class="col" style="gap:14px" novalidate><input type="hidden" name="r" value="${x.id}"><input type="hidden" name="k" value="${k}"><input type="hidden" name="st" value="${d.st || ""}"><input type="hidden" name="ms" value="${h(d.ms || "")}">${msFor ? banner("info", "For sponsor milestone " + msFor.sp.n, h(msFor.t) + " · " + h(spClip(msFor.sp.deliv, 160))) : ""}${fi("ri", "t", k === "deps" ? "Dependent activity / resource" : "Title", { req: true })}${["tasks", "decisions", "risks"].includes(k) ? fi("ri", "owner", k === "tasks" ? "Assignee" : "Owner", { type: "select", req: true, opts: k === "tasks" ? team : mem, value: k === "tasks" ? d.owner || "" : d.owner || myId(), ph: k === "tasks" ? "Choose a person" : "", help: k === "tasks" ? "Anyone on this " + WL() + "’s team, including invited members who have not joined yet. The assignee accepts or declines the task before work starts." + (selfOk ? "" : " Self-assignment is off in this " + WL() + ", so you cannot assign the task to yourself.") : "" }) : ""}${k === "tasks" && selfOk ? fi("ri", "selfok", "If I assign this task to myself, I accept it", { type: "checkbox" }) : ""}${["tasks", "milestones"].includes(k) ? fi("ri", "due", "Due date", { type: "date", req: true }) : ""}${k === "tasks" ? fi("ri", "prio", "Priority", { type: "select", opts: TASK_PRIOS, value: "Medium" }) + fi("ri", "desc", "Description", { type: "textarea", rows: 3 }) + msel("ri", "partners", "Collaborators / contributors", roomActive(x).map((m) => ({ pid: m.pid, sub: spaceRole("rooms", x, m.pid) || "" })), [], { help: "People who contribute to this deliverable besides the assignee." }) + fi("ri", "req", "Required deliverable — must be done before evidence upload and the Learning Harvest", { type: "checkbox", value: "yes" }) : ""}${k === "deps" ? fi("ri", "on", "Depends on (party)", { req: true }) : ""}${k === "resources" ? fi("ri", "from", "Provided by", { req: true }) : ""}<div class="actions"><span></span><button class="btn btn-p" type="submit">Save</button></div></form>`,
   );
 };
 F.ri = (d) => {
@@ -818,9 +821,15 @@ F.ri = (d) => {
   if (["tasks", "milestones"].includes(d.k)) rules.due = ["req", "date"];
   if (d.k === "deps") rules.on = ["req"];
   if (d.k === "resources") rules.from = ["req"];
-  if (!validate("ri", d, rules)) return render();
   const x = byId("rooms", d.r);
   const lead = isLead(x) || role() === "A";
+  // JF-48: assigning a task to yourself is allowed only where governance permits, and records explicit acceptance.
+  const selfTask = d.k === "tasks" && d.owner === myId();
+  if (d.k === "tasks") rules.owner = ["req"];
+  if (selfTask && !canSelfAssign(x))
+    rules.owner = [["fn", { f: () => false, m: "Self-assignment is off in this " + WL() + ". The project owner or facilitator can allow it." }]];
+  else if (selfTask) rules.selfok = [["req", "Tick this box to accept the task you are assigning to yourself."]];
+  if (!validate("ri", d, rules)) return render();
   const o = { id: uid("it"), t: d.t };
   if (d.k === "tasks" && d.st && lead && TASK_COLS.includes(d.st)) o.st0 = d.st;
   if (d.k === "tasks")
@@ -835,8 +844,9 @@ F.ri = (d) => {
       partners: [].concat(d.partners || []).filter((p) => p !== d.owner),
       evidence: [],
       ...(d.req === "yes" ? {} : { opt: true }),
-      log: [{ at: now(), by: myId(), t: lead ? "Created" : "Proposed" }],
-      acc: d.owner && d.owner !== myId() ? "Pending" : "Accepted",
+      log: [{ at: now(), by: myId(), t: (lead ? "Created" : "Proposed") + " and assigned to " + P(d.owner).name }],
+      acc: "Pending",
+      assignedBy: myId(),
       ...(d.ms && x.milestones.some((m) => m.id === d.ms && m.sp) ? { ms: d.ms } : {}),
     });
   if (d.k === "tasks" && !lead)
@@ -861,8 +871,12 @@ F.ri = (d) => {
   if (d.k === "resources")
     Object.assign(o, { from: d.from, status: "Committed" });
   if (d.k === "wins") Object.assign(o, { status: "Proposed", at: today(), release: null });
+  if (d.k === "tasks" && selfTask) taskSelfAccept(o, lead ? "Created" : "Proposed");
+  let held = false;
   if (o.st0) {
-    o.status = o.st0;
+    // An assignment is an offer: a task for someone else starts in To do and moves on only after they accept.
+    held = o.acc === "Pending" && ["In progress", "Review"].includes(o.st0);
+    o.status = held ? "To do" : o.st0;
     delete o.st0;
   }
   x[d.k].push(o);
@@ -875,12 +889,14 @@ F.ri = (d) => {
         P(o.owner).name,
     );
   if (o.owner && o.owner !== myId())
-    notify(o.owner, "Assigned to you in " + x.name + ": " + o.t, "room", {
+    notify(o.owner, "Assigned to you in " + x.name + ": " + o.t + (d.k === "tasks" ? ". Accept or decline it." : ""), "room", {
       id: x.id,
+      ...(d.k === "tasks" ? { tab: "plan" } : {}),
     });
   audit(WL() + " " + d.k.slice(0, -1) + " added", x.id, o.t);
   UI.modal = null;
   clearF("ri");
+  if (held) toast("Task added to To do. It moves to In progress after " + P(o.owner).name + " accepts it.");
   ok();
 };
 
@@ -1214,15 +1230,19 @@ A.msAchieve = (d) => {
   if (pr) pr.history.push({ at: now(), by: myId(), t: "Milestone achieved: " + m.t });
   const owners = [...new Set(msItems(m).map((it) => byId("evidence", it.ev).owner))];
   owners.forEach((pid) =>
-    S.candidates.push({
-      id: uid("cd"),
-      pid,
-      field: "Completed milestone",
-      value: m.t + " (" + x.name + ")",
-      source: "Validated milestone",
-      prov: "Evidence-supported",
-      status: "Pending",
-    }),
+    S.candidates.push(
+      candNew({
+        pid,
+        field: "Completed milestone",
+        value: m.t + " (" + x.name + ")",
+        source: "Validated milestone",
+        src: { r: "room", p: { id: x.id, tab: "plan" }, label: x.name + " · " + m.t },
+        prov: "Evidence-supported",
+        evs: msItems(m).map((it) => it.ev).filter((id) => (byId("evidence", id) || {}).owner === pid),
+        why: me().name + " validated the milestone “" + m.t + "” as achieved, using approved evidence that includes yours.",
+        unc: "The milestone belongs to the team; your individual share of it is not assessed.",
+      }),
+    ),
   );
   [...new Set([x.lead, ...owners])].filter((p) => p !== myId()).forEach((p) => notify(p, "Milestone validated: " + m.t, "room", { id: x.id, tab: "plan" }));
   audit("Milestone validated", x.id, m.t + " · " + msItems(m).length + " evidence");
@@ -1558,18 +1578,45 @@ const originLink = (x) =>
   ropeHiddenId(x.origin.id) ? h(ROPE_HIDDEN) : h(x.origin.type) + (x.origin.id ? " · " + relLink(x.origin.id) : x.origin.basis ? " · " + h(x.origin.basis) : "");
 // JF-32: a Workspace formed from a Rope Team the viewer is outside of shows no origin type or name.
 const roomOriginType = (x) => (ropeHiddenId(x.origin.id) ? ROPE_HIDDEN : x.origin.type);
-// Continue: harvest this cycle (human-completed), then start the next cycle with the same members and links.
+// Continue: harvest this cycle (human-completed), then a person decides to start the next cycle.
+// JF-92: a successor cycle needs an explicit decision with its basis or mandate, and new memberships. Nobody is
+// carried over: the person deciding chooses whom to invite and each invitee accepts for the new cycle. Released
+// learning or an AI suggestion never starts a cycle by itself.
+const roomCycleHv = (x, cyc) => S.harvests.find((h) => h.scope === x.id && (h.cycle || 1) === cyc && ["Approved", "Released"].includes(h.state));
 A.roomContinue = (d) => {
   const x = byId("rooms", d.r);
   const cyc = x.cycle || 1;
-  if (!S.harvests.some((h) => h.scope === x.id && (h.cycle || 1) === cyc && ["Approved", "Released"].includes(h.state))) {
+  const hv = roomCycleHv(x, cyc);
+  if (!hv) {
     toast("Complete this cycle's Learning Harvest first. It records what happened, what did not work and dissent.", "warn");
     return A.newHarvest({ scope: x.id });
   }
+  clearF("rcn");
+  mselReset("rcn", "invite");
+  const people = x.members.filter((m) => m.status === "Active" && m.pid !== myId()).map((m) => ({ pid: m.pid, sub: spaceRole("rooms", x, m.pid) || "" }));
+  modal("Start cycle " + (cyc + 1), () => `<form data-f="rcn" class="col fgap" novalidate>${errSum("rcn")}<input type="hidden" name="r" value="${x.id}">${banner("info", "A new cycle is a new decision", "Cycle " + cyc + " is harvested (" + h(hv.scopeName) + ", " + h(hv.state) + "). Starting cycle " + (cyc + 1) + " needs a recorded decision and its basis. Members are not carried over: invite the people for the new cycle; each accepts before they take part.")}${fi("rcn", "decision", "Decision to continue", { type: "textarea", rows: 2, req: true, ph: "e.g. Team meeting 12 Nov agreed a second survey round in Ward 4" })}${fi("rcn", "basis", "Basis or mandate", { req: true, ph: "e.g. Ward council mandate renewed to March 2027" })}${msel("rcn", "invite", "Invite for cycle " + (cyc + 1), people, [], { help: "Each person receives an invitation and joins only if they accept." })}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">Record decision and start cycle ${cyc + 1}</button></div></form>`);
+};
+F.rcn = (d) => {
+  if (!validate("rcn", d, { decision: ["req"], basis: ["req"] })) return render();
+  const x = byId("rooms", d.r);
+  const cyc = x.cycle || 1;
+  const hv = roomCycleHv(x, cyc);
+  if (!hv) return deny("this cycle's Learning Harvest is not approved yet");
+  const inv = [].concat(d.invite || []).filter((p) => p && p !== myId() && x.members.some((m) => m.pid === p && m.status === "Active"));
   x.cycle = cyc + 1;
-  sysMsg(x, "Cycle " + cyc + " harvested. Cycle " + x.cycle + " started.");
-  audit(WL() + " continued", x.id, "cycle " + x.cycle);
-  toast("Cycle " + x.cycle + " started.");
+  (x.cycles = x.cycles || []).push({ cycle: x.cycle, decision: d.decision.trim(), basis: d.basis.trim(), by: myId(), at: now(), hv: hv.id, invited: inv });
+  x.members.forEach((m) => {
+    if (m.pid === myId() || m.status !== "Active") return;
+    if (inv.includes(m.pid)) Object.assign(m, { status: "Invited", cycleInvite: x.cycle });
+    else Object.assign(m, { status: "Cycle ended", endedCycle: cyc });
+  });
+  inv.forEach((p) => notify(p, "You are invited to cycle " + x.cycle + " of " + x.name + ". Accept to take part.", "rooms", {}));
+  sysMsg(x, `Cycle ${cyc} harvested. ${me().name} recorded the decision to start cycle ${x.cycle}: ${d.decision.trim()} (basis: ${d.basis.trim()}). ${inv.length} invited.`);
+  audit(WL() + " continued", x.id, "cycle " + x.cycle + " · decision: " + d.decision.trim() + " · basis: " + d.basis.trim() + " · invited " + inv.length);
+  UI.modal = null;
+  clearF("rcn");
+  mselReset("rcn", "invite");
+  toast("Cycle " + x.cycle + " started. Invitations sent; members join when they accept.");
   ok();
 };
 A.roomClose = (d) => {
@@ -1592,7 +1639,7 @@ A.roomClose = (d) => {
 // ---- Deliverables completed → upload evidence → Learning Harvest → profile evolution
 // Marking tasks done never completes the Harvest: it needs evidence, then a reviewed and approved Harvest.
 function roomFlowState(x) {
-  const req = x.tasks.filter((k) => !["Proposed", "Declined"].includes(k.status) && !k.opt);
+  const req = x.tasks.filter((k) => !["Proposed", "Declined", "Cancelled"].includes(k.status) && !k.opt);
   const done = req.filter((k) => k.status === "Done");
   return {
     req,
@@ -1608,7 +1655,7 @@ function roomFlow(x) {
   const act = memberOf(x) && x.state === "Active";
   const hv = st.hv;
   const pend = hv ? S.evolution.filter((s) => s.hv === hv.id && s.status === "Pending").length : 0;
-  const opt = x.tasks.filter((k) => k.opt && !["Proposed", "Declined"].includes(k.status)).length;
+  const opt = x.tasks.filter((k) => k.opt && !["Proposed", "Declined", "Cancelled"].includes(k.status)).length;
   const others = S.harvests.filter((v) => v.tpl === 2 && v.scope === x.id && v !== hv);
   const step = (n, title, sub, state, btns) =>
     `<li class="rf-step is-${state}"><span class="rf-n">${state === "done" ? ic("check", 14) : n}</span><div class="rf-b"><b>${title}</b><span class="cap">${sub}</span>${btns ? `<div class="row wrap rf-act">${btns}</div>` : ""}</div></li>`;
@@ -1685,7 +1732,7 @@ function roomFlowBanner(x) {
 // ---- Overview: progress, timeline, next action, wins, reports (Section 7.7 minimum execution features)
 function roomOverview(x, pr, lead, ro) {
   const tasks = x.tasks.filter(
-    (k) => !["Proposed", "Declined"].includes(k.status),
+    (k) => !["Proposed", "Declined", "Cancelled"].includes(k.status),
   );
   const done = tasks.filter((k) => k.status === "Done").length;
   const ms = x.milestones;
@@ -1877,7 +1924,7 @@ A.cbReview = (d) => {
   const c = x.contribs.find((y) => y.id === d.id);
   const targets = [
     ...x.tasks
-      .filter((k) => k.status !== "Declined")
+      .filter((k) => !["Declined", "Cancelled"].includes(k.status))
       .map((k) => "Task: " + k.t),
     ...x.milestones.map((m) => "Milestone: " + m.t),
     "Project record",
@@ -1905,15 +1952,18 @@ F.cbr = (d) => {
     c.used = (d.used || "Project record") + " — " + d.note;
   c.history.push({ at: today(), t: d.v + " by " + me().name + ": " + d.note });
   if (d.v === "Accepted")
-    S.candidates.push({
-      id: uid("cd"),
-      pid: c.by,
-      field: "Accepted contribution",
-      value: c.t + " (" + x.name + ")",
-      source: "Contribution accepted by " + me().name,
-      prov: "Reviewer-verified",
-      status: "Pending",
-    });
+    S.candidates.push(
+      candNew({
+        pid: c.by,
+        field: "Accepted contribution",
+        value: c.t + " (" + x.name + ")",
+        source: "Contribution accepted by " + me().name,
+        src: { r: "room", p: { id: x.id, tab: "contribs" }, label: x.name + " · " + c.t },
+        prov: "Reviewer-verified",
+        why: "Your contribution “" + c.t + "” was accepted by " + me().name + ": " + d.note,
+        unc: "Based on one reviewer's decision about one contribution.",
+      }),
+    );
   notify(c.by, `Your contribution “${c.t}” — ${d.v}`, "room", {
     id: x.id,
     tab: "contribs",

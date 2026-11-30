@@ -1554,7 +1554,7 @@ A.spMsDone = (d) => {
   const m = x.milestones.find((y) => y.id === d.m);
   const evs = S.evidence.filter((e) => evProjects(e).includes(p) && e.review !== "Rejected");
   const ask = m.sp.sr === "More information requested" ? m.sp.subs.slice(-1)[0] : null;
-  const open = (x.tasks || []).filter((t) => t.ms === m.id && t.status !== "Done");
+  const open = (x.tasks || []).filter((t) => t.ms === m.id && !["Done", "Cancelled"].includes(t.status));
   clearF("spmd");
   modal(
     (ask ? "Send what was asked for · milestone " : "Mark milestone complete · ") + m.sp.n,

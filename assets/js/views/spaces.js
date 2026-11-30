@@ -349,7 +349,7 @@ function spaceHead(kind, o, sub, crumbs, actions = '') {
     `<div class="wf wf-prog"><span class="wf-k">${k}</span><span class="wf-v">${b ? `<b>${a}</b> of ${b}` : '<span class="cap">None yet</span>'}</span><span class="progress" aria-hidden="true"><span class="bar" style="width:${b ? Math.round((a / b) * 100) : 0}%"></span></span></div>`;
   const prog = [];
   if (kind === 'rooms') {
-    const req = (o.tasks || []).filter(k => !['Proposed', 'Declined'].includes(k.status) && !k.opt);
+    const req = (o.tasks || []).filter(k => !['Proposed', 'Declined', 'Cancelled'].includes(k.status) && !k.opt);
     const ms = o.milestones || [];
     prog.push(frac('Deliverables done', req.filter(k => k.status === 'Done').length, req.length), frac('Milestones achieved', ms.filter(m => m.status === 'Achieved').length, ms.length));
   }
@@ -398,7 +398,7 @@ const wsActive = o => (o.members || []).filter(m => !m.status || m.status === 'A
 const wsAvs = (ms, n = 4) => `<span class="avstack">${ms.slice(0, n).map(m => `<span class="av sm" title="${nm(m.pid)}">${ini(m.pid)}</span>`).join('')}</span>`;
 const wsMem = o => `<span class="ws-mem">${wsAvs(wsActive(o))}<span>${wsActive(o).length} member${wsActive(o).length === 1 ? '' : 's'}</span></span>`;
 const wsLastAt = o => ((o.chat || []).slice(-1)[0] || {}).at || '';
-const wsReq = x => (x.tasks || []).filter(k => !['Proposed', 'Declined'].includes(k.status) && !k.opt);
+const wsReq = x => (x.tasks || []).filter(k => !['Proposed', 'Declined', 'Cancelled'].includes(k.status) && !k.opt);
 const wsPct = x => (wsReq(x).length ? wsReq(x).filter(k => k.status === 'Done').length / wsReq(x).length : -1);
 const wsProg = x =>
   `<span class="ws-prog"><span class="progress" aria-hidden="true"><span class="bar" style="width:${Math.max(0, Math.round(wsPct(x) * 100))}%"></span></span><span>${wsReq(x).length ? wsReq(x).filter(k => k.status === 'Done').length + ' of ' + wsReq(x).length + ' deliverables done' : 'No deliverables yet'}</span></span>`;

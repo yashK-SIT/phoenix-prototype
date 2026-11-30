@@ -561,6 +561,38 @@ const G = {
       );
     return e.owner === myId() || "only the evidence owner decides on a release";
   },
+  // JF-92: only released learning is reused, by a person who can see it and has authority in a receiving space;
+  // only the project lead or facilitator starts a successor cycle, with a recorded decision
+  lrNew: (d) => {
+    const x = byId("harvests", d.hv);
+    if (!x) return "Learning Harvest not found";
+    if (x.state !== "Released") return "only released learning can be reused";
+    return (lrSeesSrc(x) && lrTargets(x).length > 0) || "only someone who can see this learning and has authority in a receiving space reuses it";
+  },
+  lr: (d) => G.lrNew(d),
+  rcn: (d) => (roomLead(d.r) && byId("rooms", d.r).state === "Active") || "only the project lead or facilitator starts a new cycle",
+  // JF-91: corrections and withdrawals of a source; a claim owner reviews a claim marked by one
+  evCorrect: (d) =>
+    evCorrectable(byId("evidence", d.id)) ||
+    "only the owner corrects approved, active evidence",
+  evcr: (d) => G.evCorrect(d),
+  hvCorrect: (d) =>
+    hvCorrectable(byId("harvests", d.id)) ||
+    "only the Harvest's creator or an authorised completer corrects or withdraws an approved or released Harvest",
+  hvcr: (d) => G.hvCorrect(d),
+  claimReconfirm: (d) => {
+    const c = byId("claims", d.id);
+    return (c && c.pid === myId() && c.state === "Review required") || "only the claim's owner reviews it";
+  },
+  // JF-58: only a person the release identifies, while their approval is still awaited
+  relHolder: (d) => {
+    const x = byId("releases", d.id);
+    const y = x && relHolderOf(x);
+    return (
+      (y && y.status === "Awaiting approval" && x.status === RR_HOLD && ["Approved", "Declined"].includes(d.v)) ||
+      "only a person this evidence identifies approves or declines its release"
+    );
+  },
   repoDelOk: () =>
     role() === "A" || "only an Organization Admin approves deletion",
   // harvest
@@ -791,12 +823,66 @@ const G = {
     const k = x && x.tasks.find((t) => t.id === d.id);
     return (
       (k &&
+        d.v === "Accepted" &&
         k.owner === myId() &&
         k.acc === "Pending" &&
+        !["Declined", "Cancelled"].includes(k.status) &&
         x.state === "Active") ||
       "only the assignee accepts or declines a task assigned to them"
     );
   },
+  // JF-54: only a deliberate Promote by a posting member who can create evidence; once per attachment.
+  msgPromote: (d) => {
+    if (!PRM_KINDS.includes(d.k)) return "only files in a Circle, Rope Team or " + WL() + " conversation can be promoted";
+    const [o, m] = prmMsg(d);
+    if (!o || !m || !attOf(m) || m.hidden) return "attachment not found";
+    if (m.prom) return "this attachment has already been promoted to evidence";
+    return prmCan(d.k, o, m) || "only active members who can submit evidence promote a chat attachment";
+  },
+  prmForm: (d) => G.msgPromote(d),
+  prm: (d) => G.msgPromote(d),
+  // JF-48: decline (with a reason) is the assignee's own; reassign and cancel are the project lead's.
+  taskDeclineDlg: (d) => G.taskAccept({ ...d, v: "Accepted" }),
+  tkd: (d) => G.taskAccept({ ...d, v: "Accepted" }),
+  taskReassignDlg: (d) => {
+    const x = byId("rooms", d.r);
+    const k = x && x.tasks.find((t) => t.id === d.id);
+    return (
+      (k &&
+        roomLead(d.r) &&
+        x.state === "Active" &&
+        !["Done", "Declined", "Cancelled"].includes(k.status)) ||
+      "only the project owner or facilitator reassigns an open task"
+    );
+  },
+  tkra: (d) => {
+    const r = G.taskReassignDlg(d);
+    if (r !== true) return r;
+    const x = byId("rooms", d.r);
+    const k = x.tasks.find((t) => t.id === d.id);
+    return (
+      !d.owner ||
+      (d.owner !== k.owner &&
+        x.members.some((m) => m.pid === d.owner && ["Active", "Invited"].includes(m.status))) ||
+      "choose someone else on this team"
+    );
+  },
+  taskCancelDlg: (d) => {
+    const x = byId("rooms", d.r);
+    const k = x && x.tasks.find((t) => t.id === d.id);
+    return (
+      (k &&
+        roomLead(d.r) &&
+        x.state === "Active" &&
+        k.acc === "Declined by assignee" &&
+        !["Declined", "Cancelled"].includes(k.status)) ||
+      "only the project owner or facilitator cancels a task, after its assignee declined"
+    );
+  },
+  tkc: (d) => G.taskCancelDlg(d),
+  taskSelfAssign: (d) =>
+    (roomLead(d.r) && byId("rooms", d.r).state === "Active") ||
+    "only the project owner or facilitator decides whether members may assign tasks to themselves",
   roomContinue: (d) =>
     roomLead(d.r) ||
     "only the project lead continues a " + WL() + " into a new cycle",
@@ -980,6 +1066,22 @@ Object.assign(G, {
   lkx: (d) =>
     linkAuth(d.k, byId(d.k, d.id)) ||
     "only the owner, lead, facilitator or mentor links objects here",
+  // JF-35: a SpaceLink record is shown only to its audience; records are shared only by the authority of the space
+  // they belong to, over a link that space is part of.
+  linkInfo: (d) =>
+    linkVisible(allLinks().find((x) => x.id === d.id)) || "this link is not shown to you",
+  linkShare: (d) => {
+    const l = allLinks().find((x) => x.id === d.id);
+    const o = objOf(d.o);
+    return (
+      (l &&
+        o &&
+        [l.source_id, l.target_id].includes(o.id) &&
+        linkAuth(objKind(o.id), o)) ||
+      "only the owner, lead, facilitator or mentor of a linked space shares its records, by reference"
+    );
+  },
+  lks: (d) => G.linkShare(d),
   unlinkObj: (d) => {
     const l = allLinks().find((x) => x.id === d.id);
     return (
@@ -1410,14 +1512,15 @@ Object.assign(G, {
         : "only the participant answers this question")
     );
   },
+  // JF-26: prior evidence only where the template permits it, never on a Governance / Safety prerequisite.
   pwUseEv: (d) => {
     const p = byId("pathways", d.id);
     const s = p && p.steps[d.i];
+    if (s && pwPriorBar(s)) return pwPriorBar(s);
     return (
       (s &&
         p.pid === myId() &&
         p.state === "Current" &&
-        s.prior &&
         !pwClosed(s) &&
         !s.pend &&
         ![PW_S.LOCKED, PW_S.NA].includes(pwStepState(p, +d.i).st)) ||
@@ -1432,12 +1535,12 @@ Object.assign(G, {
     const who =
       (["F", "M"].includes(role()) && pwCanView(p)) ||
       pwStepReviewers(p || {}).includes(myId());
+    if (s && who && pwPriorBar(s)) return pwPriorBar(s);
     return (
       (s &&
         who &&
         p.pid !== myId() &&
         p.state === "Current" &&
-        s.prior &&
         !pwClosed(s) &&
         !s.pend) ||
       "only a facilitator, mentor or Reviewer of this participant uses prior evidence, on open steps that allow it"
@@ -1446,6 +1549,7 @@ Object.assign(G, {
   pwStepRev: (d) => {
     const p = byId("pathways", d.id);
     const s = p && p.steps[d.i];
+    if (s && s.pend && s.pend.kind === "prior" && d.v !== "return" && pwPriorBar(s)) return pwPriorBar(s) + " — return the step instead";
     return (
       (s &&
         s.pend &&
@@ -1456,6 +1560,15 @@ Object.assign(G, {
     );
   },
   pwsr: (d) => G.pwStepRev(d),
+  // Approving prior evidence: the step must be waiting with prior evidence, and the evidence must still be usable.
+  pwpv: (d) => {
+    const g = G.pwStepRev(d);
+    if (g !== true) return g;
+    const p = byId("pathways", d.id);
+    const s = p.steps[d.i];
+    if (s.pend.kind !== "prior") return "this step is not waiting for prior evidence";
+    return pwPriorBar(s) || pwEvBar(p, byId("evidence", s.pend.ev)) || true;
+  },
   pwNewVer: (d) =>
     pwCanNewVer(byId("pathways", d.id)) ||
     "only the recommender or a Facilitator of this participant proposes a changed version of an active pathway, one at a time",
@@ -1471,7 +1584,9 @@ Object.assign(G, {
         s.rec.status === "Awaiting participant" &&
         !pwClosed(s)) ||
       "only the participant accepts or declines a recommendation on their pathway"
-    );
+    ) === true
+      ? d.v !== "accept" || pwPriorBar(s) || pwEvBar(p, byId("evidence", s.rec.ev)) || true
+      : "only the participant accepts or declines a recommendation on their pathway";
   },
   pwDecline: (d) =>
     (byId("pathways", d.id)?.pid === myId() &&
@@ -2199,6 +2314,17 @@ const unapprovedCircleIn = (d) => {
   }
   return null;
 };
+// JF-91: a profile suggestion withdrawn because its source was corrected or withdrawn can no longer be accepted.
+[["candidates", ["cand", "candDlg", "ce"]], ["evolution", ["evoDlg", "evoe", "evoDecide"]]].forEach(([store, keys]) =>
+  keys.forEach((k) => {
+    const g = G[k];
+    if (!g) return;
+    G[k] = (d, ...rest) =>
+      /^Withdrawn — source/.test((byId(store, d.id) || {}).status || "")
+        ? "this suggestion was withdrawn because its source was corrected or withdrawn"
+        : g(d, ...rest);
+  }),
+);
 // Wrap handlers. Same key may exist in A (click) and F (form submit); both are guarded.
 Object.keys(G).forEach((k) => {
   [A, F].forEach((T) => {

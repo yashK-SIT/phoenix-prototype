@@ -2206,7 +2206,7 @@ A.tplState = (d) => {
 // Templates carry the same step rules as pathways (requirement type, conditions, dependencies, dates, review,
 // prior evidence, permissions). Editing publishes a new version; accepted pathways keep their version.
 const pwTplForm = (f, x) =>
-  `<form data-f="${f}" class="col adm-form" novalidate>${errSum(f)}${x ? `<input type="hidden" name="id" value="${x.id}">` : ""}${fi(f, "name", "Name", { req: true, max: 120 })}${pwStepFields(f)}${
+  `<form data-f="${f}" class="col adm-form" novalidate>${errSum(f)}${x ? `<input type="hidden" name="id" value="${x.id}">` : ""}${fi(f, "name", "Name", { req: true, max: 120 })}${pwStepFields(f, { tpl: true })}${
     x
       ? banner(
           "info",

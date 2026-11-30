@@ -128,7 +128,20 @@ route("profile", "any", () => {
           layout: "table",
           columns: [
             { label: "Field", sort: "field", cell: (c) => `<b>${h(c.field)}</b>` },
-            { label: "Value", sort: "value", cell: (c) => h(c.value) },
+            {
+              label: "Value",
+              sort: "value",
+              // JF-91: a claim whose source was corrected or withdrawn is not reused (Match Briefs use Current claims
+              // only) until its owner reviews it: keep it, correct it or revoke it
+              cell: (c) =>
+                h(c.value) +
+                (c.state === "Review required"
+                  ? (() => {
+                      const cr = (S.corrections || []).find((x) => x.id === c.corr);
+                      return `<div class="cap">${pill("Review required", "p-amber")} ${cr ? "Its source was " + (cr.action === "Withdrawal" ? "withdrawn" : "corrected") + " (" + h(cr.title) + ", v" + cr.fromVer + "): " + h(cr.reason) : "Its source changed."} Not reused until you review it. ${B("Keep — I checked it", "claimReconfirm", { id: c.id })}</div>`;
+                    })()
+                  : ""),
+            },
             {
               label: "Provenance",
               hideSm: true,
@@ -218,17 +231,17 @@ route("profile", "any", () => {
       ).join("")}<div class="actions pf-save"><span class="cap">${a._at ? "Baseline set " + fmt(a._at) + ". " : ""}Each save creates a new profile version.</span><button class="btn btn-p" type="submit">Save new version</button></div></form></div></div>`;
   }
   if (t.cur === "cand")
-    body = banner("info", "Nothing changes in your profile until you decide", "Every change from evidence, a milestone, a Learning Harvest or AI arrives here first, with its source and provenance. Accept it, edit the wording and accept, or reject it. Rejecting leaves your profile unchanged. Every decision is kept in the history.") + card(
+    body = banner("info", "Nothing changes in your profile until you decide", "Every change from evidence, a milestone, a Learning Harvest or AI arrives here first, with its source, rationale, uncertainty and proposed visibility. Accept it, edit the wording and accept, or reject it. Rejecting leaves your profile and the underlying evidence unchanged, and no score is recorded about you. The original proposal, your edit and the accepted version are all kept.") + card(
       "Profile change candidates",
       "Provenance says where a claim came from. It is not a score.",
       dataView("profile:cand", {
         label: "candidates",
         items: cands,
-        search: (c) => c.field + " " + c.value + " " + c.source,
+        search: (c) => c.field + " " + c.value + " " + candProposed(c) + " " + c.source,
         quick: {
           label: "Status",
-          options: pfOpts(cands, (c) => c.status),
-          test: (c, v) => c.status === v,
+          options: pfOpts(cands, candOutcome),
+          test: (c, v) => candOutcome(c) === v,
         },
         filters: [
           { key: "field", label: "Field", options: pfOpts(cands, (c) => c.field), test: (c, v) => c.field === v },
@@ -240,15 +253,20 @@ route("profile", "any", () => {
         ],
         row: (c) => ({
           lead: `<span class="tile t-soft" aria-hidden="true">${ic("sparkle", 16)}</span>`,
-          title: `${h(c.field)}: ${h(c.value)}`,
+          title: `${h(c.field)}: ${h(c.status === "Accepted" ? c.final || c.value : candProposed(c))}`,
           sub: "Source: " + h(c.source || "—"),
           meta: [
             candSrcLink(c),
-            `Audience ${c.status === "Accepted" ? "" : "if accepted"}: ${h(c.aud || "Only me")}`,
-            c.orig && c.orig !== c.value ? `You edited the wording (was “${h(c.orig)}”)` : "",
-            c.decidedAt ? `${h(c.status)} by ${nm(c.decidedBy)} on ${fmt(c.decidedAt)}${c.status === "Rejected" ? " · profile not changed" : c.status === "Accepted" ? " · profile updated" : ""}` : "",
+            `<b>Rationale:</b> ${h(c.why || "Not recorded")}`,
+            `<b>Uncertainty:</b> ${h(c.unc || "Not recorded")}`,
+            candEvs(c).length ? `<b>Evidence:</b> ${candEvs(c).map((e) => L(h(e.title), "evidence", { id: e.id })).join(", ")}` : "",
+            `<b>Visibility ${c.status === "Accepted" ? "" : "if accepted"}:</b> ${h(c.aud || "Only me")}`,
+            c.status === "Accepted" || candEdited(c) != null
+              ? `<b>Original proposal:</b> “${h(candProposed(c))}”${candWithEdits(c) ? ` · <b>Your edit:</b> “${h(candEdited(c))}”` : ""}${c.status === "Accepted" ? ` · <b>Final accepted version:</b> “${h(c.final || c.value)}”` : ""}`
+              : "",
+            c.decidedAt ? `${h(candOutcome(c))} by ${nm(c.decidedBy)} on ${fmt(c.decidedAt)}${c.status === "Rejected" ? " · profile and underlying evidence unchanged · no score recorded" : c.status === "Accepted" ? " · profile updated" : ""}` : "",
           ],
-          badges: `${provPill(c.status === "Accepted" && c.provOut ? c.provOut : c.prov)} ${pill(c.status)}`,
+          badges: `${provPill(c.status === "Accepted" && c.provOut ? c.provOut : c.prov)} ${pill(candOutcome(c), CAND_PILL[candOutcome(c)])}`,
           primary:
             ["Pending", "Deferred"].includes(c.status)
               ? `<span class="row pf-acts">${B(ic("x", 14) + "Reject", "cand", { id: c.id, v: "Rejected" })}${B(ic("edit", 14) + "Edit", "candDlg", { id: c.id, edit: 1 })}${B(ic("check", 14) + "Accept", "candDlg", { id: c.id }, "btn-p btn-sm")}</span>`
@@ -526,15 +544,42 @@ const candSrcLink = (c) => {
   return okLink ? L("Open source: " + h(s.label || s.r), s.r, s.p || {}) : "";
 };
 const candSrc = (c) => h(c.source || "—") + (candSrcLink(c) ? "<br>" + candSrcLink(c) : "");
+// JF-28 (CAP-03 / CAP-09). A profile change is a candidate, never an automatic edit. Every candidate stores its source
+// item (source, src), proposed field and text (field, proposed), the evidence behind it (evs), its rationale (why),
+// its uncertainty (unc) and the intended visibility (aud). The participant accepts, edits or rejects. The original
+// proposal, the participant's edit and the final accepted version are kept separately; value is the current text.
+// Rejecting changes nothing else: underlying evidence is untouched and no score is recorded about the person.
+function candNew(o) {
+  return { id: uid("cd"), aud: "Only me", status: "Pending", at: now(), evs: [], ...o, proposed: o.value };
+}
+const candProposed = (c) => c.proposed || c.orig || c.value;
+const candEdited = (c) => (c.edited != null ? c.edited : c.orig && c.orig !== c.value ? c.value : null);
+const candWithEdits = (c) => c.status === "Accepted" && candEdited(c) != null && candEdited(c) !== candProposed(c);
+// The decision shown to the person; "Accepted with edits" is kept apart from a plain acceptance.
+const candOutcome = (c) => (candWithEdits(c) ? "Accepted with edits" : c.status);
+const CAND_PILL = { Pending: "p-amber", Deferred: "p-grey", Accepted: "p-green", "Accepted with edits": "p-teal", Rejected: "p-grey" };
+const candEvs = (c) => [...new Set([...(c.evs || []), c.ev].filter(Boolean))].map((id) => byId("evidence", id)).filter(Boolean);
+const candEvHtml = (c) => {
+  const evs = candEvs(c);
+  return evs.length ? evs.map((e) => L(h(e.title), "evidence", { id: e.id }) + ` <span class="cap">${h(e.level || "")} · ${h(e.review)}</span>`).join("<br>") : '<span class="cap">No evidence linked</span>';
+};
+const CAND_REJ_TXT = "Your profile was not changed. The underlying evidence is unchanged, and no score is recorded about you.";
+// Rationale and uncertainty for each kind of source event. Facts only, taken from the source record.
+const candEvWhy = (e, level, by) => ({
+  why: `Evidence “${e.title}” was approved at ${level} by ${by}. Its claim describes this capability.`,
+  unc: `Evidence support ${level}${(LEVELS.find((x) => x[0] === level) || [])[1] ? " (" + LEVELS.find((x) => x[0] === level)[1] + ")" : ""}.${e.limits ? " Limits noted by the reviewer: " + e.limits : ""} The wording is the evidence claim, not an assessment of you.`,
+});
 A.cand = (d) => {
   const c = byId("candidates", d.id);
   if (!c || !["Pending", "Deferred"].includes(c.status)) return deny("this candidate has already been decided");
   const was = c.status;
   c.status = d.v;
   if (d.v !== "Deferred") Object.assign(c, { decidedAt: now(), decidedBy: myId() });
+  c.proposed = candProposed(c);
   if (d.v === "Accepted") {
     if (d.aud) c.aud = d.aud;
-    const edited = !!(c.orig && c.orig !== c.value);
+    const edited = candEdited(c) != null && candEdited(c) !== c.proposed;
+    c.final = c.value;
     c.provOut = provAccepted(c.prov, edited);
     S.claims.push({
       id: uid("cl"),
@@ -549,37 +594,43 @@ A.cand = (d) => {
       from: c.id,
       src: c.src || null,
       source: c.source,
-      ...(edited ? { origValue: c.orig } : {}),
+      proposedValue: c.proposed,
+      ...(edited ? { origValue: c.proposed } : {}),
     });
-    bumpVer(`Accepted ${c.field}: ${c.value}${edited ? ` (edited from “${c.orig}”)` : ""} · audience: ${c.aud || "Only me"}`, "Profile change candidate · source: " + (c.source || "—"), c.provOut, { src: c.src, cand: c.id });
-    toast(`${c.field} added to your profile (${c.provOut}). Audience: ${c.aud || "Only me"}.`);
-  } else if (d.v === "Rejected") toast("Rejected. Your profile was not changed; the decision is kept in the history.");
-  audit("Profile candidate " + d.v.toLowerCase(), c.id, `${c.field}: ${c.value} · ${c.prov} · source: ${c.source || "—"}${d.v === "Rejected" ? " · profile unchanged" : ""} (was ${was})`);
+    bumpVer(`${edited ? "Accepted with edits" : "Accepted"} ${c.field}: ${c.value}${edited ? ` (proposed: “${c.proposed}”)` : ""} · visibility: ${c.aud || "Only me"}`, "Profile change candidate · source: " + (c.source || "—"), c.provOut, { src: c.src, cand: c.id });
+    toast(`${c.field} added to your profile${edited ? " with your edits" : ""} (${c.provOut}). Visibility: ${c.aud || "Only me"}.`);
+  } else if (d.v === "Rejected") toast("Rejected. " + CAND_REJ_TXT);
+  audit("Profile candidate " + (d.v === "Accepted" ? candOutcome(c) : d.v).toLowerCase(), c.id, `${c.field}: ${c.value} · ${c.prov} · source: ${c.source || "—"}${d.v === "Rejected" ? " · profile and evidence unchanged" : ""} (was ${was})`);
   ok();
 };
 // Accept (choose the audience) or Edit then accept, in one dialog that shows source and provenance.
 A.candDlg = (d) => {
   const c = byId("candidates", d.id);
   clearF("ce");
-  UI.form.ce = { value: c.value, aud: c.aud || "Only me" };
+  UI.form.ce = { value: candProposed(c), aud: c.aud || "Only me" };
   const edit = !!d.edit;
   modal(edit ? "Edit, then accept" : "Accept this profile change", () =>
     `<form data-f="ce" class="col pf-form" novalidate>${errSum("ce")}<input type="hidden" name="id" value="${c.id}">${dl([
       ["Profile field", `<b>${h(c.field)}</b>`],
+      ["Proposed text", h(candProposed(c))],
       ["Source", candSrc(c)],
+      ["Rationale", h(c.why || "Not recorded")],
+      ["Uncertainty", h(c.unc || "Not recorded")],
+      ["Evidence", candEvHtml(c)],
       ["Provenance", provPill(c.prov) + (String(c.prov).startsWith("AI") ? ` <span class="cap">If you accept, the claim records “${h(provAccepted(c.prov, edit))}”.</span>` : "")],
-      !edit && ["Value", h(c.value)],
-    ])}${edit ? fi("ce", "value", "Wording (" + h(c.field) + ")", { req: true, max: 200, help: "Edit it to match how you describe it. The original wording is kept in the history." }) : `<input type="hidden" name="value" value="${h(c.value)}">`}${fi("ce", "aud", "Who will see this claim", { type: "select", opts: VIS, help: "Only me unless you choose otherwise. You can change it later on each claim." })}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">${edit ? "Accept edited version" : "Accept"}</button></div></form>`,
+    ])}${edit ? fi("ce", "value", "Your wording (" + h(c.field) + ")", { req: true, max: 200, help: "The original proposal is kept, and so is your edit." }) : `<input type="hidden" name="value" value="${h(candProposed(c))}">`}${fi("ce", "aud", "Visibility — who will see this claim", { type: "select", opts: VIS, help: "Proposed: " + h(c.aud || "Only me") + ". You can change it later on each claim." })}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">${edit ? "Accept edited version" : "Accept"}</button></div></form>`,
   );
 };
 F.ce = (d) => {
   if (!validate("ce", d, { value: [["req", "Enter the wording."]] })) return render();
   const c = byId("candidates", d.id);
   const v = d.value.trim();
-  if (v !== c.value) {
-    c.orig = c.orig || c.value;
-    c.value = v;
-  }
+  c.proposed = candProposed(c);
+  if (v !== c.proposed) {
+    c.edited = v;
+    c.orig = c.proposed;
+  } else delete c.edited;
+  c.value = v;
   UI.modal = null;
   clearF("ce");
   A.cand({ id: c.id, v: "Accepted", aud: VIS.includes(d.aud) ? d.aud : "Only me" });
@@ -619,7 +670,12 @@ function analyseHarvest(x) {
     ...ev.map((e) => ({ type: "Evidence", id: e.id, label: e.title, r: "evidence", p: { id: e.id } })),
   ];
   const out = [];
-  const add = (o) => out.push({ id: uid("pe"), pid, hv: x.id, room: room ? room.id : null, status: "Pending", at: now(), refs, ...o });
+  // JF-28: each suggestion stores its uncertainty and the original proposal, kept apart from any later edit.
+  const add = (o) => {
+    const it = { id: uid("pe"), pid, hv: x.id, room: room ? room.id : null, status: "Pending", at: now(), refs, unc: evoUncOf(refs, x), ...o };
+    it.proposed = evoText(it);
+    out.push(it);
+  };
   const backing = mine.length
     ? ` while completing ${mine.length} deliverable${mine.length > 1 ? "s" : ""} in ${where}` +
       (ev.length ? `, supported by ${ev.length} evidence item${ev.length > 1 ? "s" : ""}` : "")
@@ -739,16 +795,21 @@ function evoCard(s, act) {
   ]
     .filter(Boolean)
     .join("");
-  const st = { Pending: "p-amber", Approved: "p-green", Rejected: "p-grey" }[s.status];
-  const lab = s.status === "Approved" ? "Accepted" : s.status;
+  const lab = evoLab(s);
+  const st = { Pending: "p-amber", Accepted: "p-green", "Accepted with edits": "p-teal", Rejected: "p-grey" }[lab];
   return `<article class="evo"><header class="evo-h"><span class="over">Suggested profile change</span>${pill(s.status === "Pending" ? "Awaiting your review" : lab, st)}</header>${dl([
     ["Profile field", `<b>${h(s.field)}</b>`],
     [s.status === "Pending" ? "Current" : "Before", h(evoCurrent(s))],
-    ["Suggested", evoSuggestedHtml(s) + (s.origSug ? `<span class="cap"> · edited by you (suggested: “${h(s.origSug)}”)</span>` : "")],
+    s.status === "Approved"
+      ? ["Original proposal", h(evoProposed(s))]
+      : ["Proposed text", s.status === "Pending" ? evoSuggestedHtml(s) : h(evoProposed(s))],
+    evoWithEdits(s) && ["Your edit", h(s.edit || evoText(s))],
+    s.status === "Approved" && ["Final accepted version", h(s.final != null ? s.final || "Nothing new to add — already in your profile" : evoText(s))],
     ["Source", hv ? L("Learning Harvest: " + h(hv.scopeName || hv.id), "harvest", { id: hv.id }) + (hv.ai ? " " + aiTag("AI-drafted Harvest") : "") : "Learning Harvest " + h(s.hv)],
     ["Provenance", provPill(evoProv(s)) + ' <span class="cap">Identified by PHOENIX from the approved Harvest; applied only if you accept.</span>'],
-    ["Audience " + (s.status === "Approved" ? "" : "if accepted"), h(s.aud || "Only me")],
-    ["Why this was suggested", h(s.reason)],
+    ["Visibility " + (s.status === "Approved" ? "" : "if accepted"), h(s.aud || "Only me")],
+    ["Rationale", h(s.reason)],
+    ["Uncertainty", h(evoUnc(s))],
     ["Supporting Harvest finding", `<span class="cap">${h(s.finding.sec)}</span><blockquote class="evo-q">${h(s.finding.text || "—")}</blockquote>`],
     ["Supporting evidence and records", `<div class="row wrap pf-links">${links || '<span class="cap">None linked</span>'}</div>`],
   ])}${
@@ -756,10 +817,23 @@ function evoCard(s, act) {
       ? act
         ? `<div class="evo-act"><span class="cap">Nothing changes in your profile unless you accept.</span><div class="row wrap">${B(ic("x", 14) + "Reject", "evoDecide", { id: s.id, v: "Rejected" })}${B(ic("edit", 14) + "Edit", "evoDlg", { id: s.id, edit: 1 })}${B(ic("check", 14) + "Accept", "evoDlg", { id: s.id }, "btn-p btn-sm")}</div></div>`
         : `<p class="cap evo-act">Only ${nm(s.pid)} can accept, edit or reject this change.</p>`
-      : `<p class="cap evo-act">${lab} by ${nm(s.by)} on ${fmt(s.decidedAt)} · ${s.status === "Approved" ? "profile updated" : "profile not changed"}</p>`
+      : `<p class="cap evo-act">${lab} by ${nm(s.by)} on ${fmt(s.decidedAt)} · ${s.status === "Approved" ? "profile updated" : "profile and underlying evidence unchanged · no score recorded"}</p>`
   }</article>`;
 }
 const evoProv = (s) => (s.refs.some((r) => r.type === "Evidence") ? "Evidence-supported" : "Activity-derived");
+// Uncertainty of a Harvest suggestion, from what backs it.
+function evoUncOf(refs, hv) {
+  const n = (refs || []).filter((r) => r.type === "Evidence").length;
+  return (
+    (n ? `Backed by ${n} evidence item${n > 1 ? "s" : ""} and the approved Learning Harvest; not independently verified.` : "Based on the Learning Harvest's account only; no evidence is linked.") +
+    (hv && hv.ai ? " The Harvest was AI-drafted and approved by a person." : "") +
+    " Identified by PHOENIX; nothing changes until you decide."
+  );
+}
+const evoUnc = (s) => s.unc || evoUncOf(s.refs, byId("harvests", s.hv));
+const evoProposed = (s) => s.proposed || s.origSug || evoText(s);
+const evoWithEdits = (s) => s.status === "Approved" && !!s.origSug;
+const evoLab = (s) => (s.status === "Approved" ? (evoWithEdits(s) ? "Accepted with edits" : "Accepted") : s.status);
 const evoText = (s) => (s.kind === "compass" || s.field === "Skill proficiency" ? s.value : (s.add || []).join(evoSep(s.field)));
 // Accept (choose the audience) or Edit then accept.
 A.evoDlg = (d) => {
@@ -770,20 +844,24 @@ A.evoDlg = (d) => {
   modal(edit ? "Edit, then accept" : "Accept this profile change", () =>
     `<form data-f="evoe" class="col pf-form" novalidate>${errSum("evoe")}<input type="hidden" name="id" value="${s.id}">${dl([
       ["Profile field", `<b>${h(s.field)}</b>`],
+      ["Proposed text", evoSuggestedHtml(s)],
       ["Source", byId("harvests", s.hv) ? L("Learning Harvest: " + h(byId("harvests", s.hv).scopeName || s.hv), "harvest", { id: s.hv }) : h(s.hv)],
+      ["Rationale", h(s.reason)],
+      ["Uncertainty", h(evoUnc(s))],
       ["Provenance", provPill(evoProv(s))],
-      !edit && ["Suggested", evoSuggestedHtml(s)],
-    ])}${edit ? fi("evoe", "value", s.kind === "compass" || s.field === "Skill proficiency" ? "Wording" : "Items to add (separate with " + (evoSep(s.field) === "; " ? "semicolons" : "commas") + ")", { type: "textarea", rows: 2, req: true, max: 400, help: "The original suggestion is kept in the history." }) : `<input type="hidden" name="value" value="${h(evoText(s))}">`}${fi("evoe", "aud", "Who will see it", { type: "select", opts: VIS })}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">${edit ? "Accept edited version" : "Accept"}</button></div></form>`,
+    ])}${edit ? fi("evoe", "value", s.kind === "compass" || s.field === "Skill proficiency" ? "Your wording" : "Items to add (separate with " + (evoSep(s.field) === "; " ? "semicolons" : "commas") + ")", { type: "textarea", rows: 2, req: true, max: 400, help: "The original proposal is kept, and so is your edit." }) : `<input type="hidden" name="value" value="${h(evoText(s))}">`}${fi("evoe", "aud", "Visibility — who will see it", { type: "select", opts: VIS, help: "Proposed: " + h(s.aud || "Only me") + "." })}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">${edit ? "Accept edited version" : "Accept"}</button></div></form>`,
   );
 };
 F.evoe = (d) => {
   if (!validate("evoe", d, { value: [["req", "Enter the wording."]] })) return render();
   const s = byId("evolution", d.id);
   const v = d.value.trim();
+  s.proposed = evoProposed(s);
   if (v !== evoText(s)) {
     s.origSug = s.origSug || evoText(s);
     if (s.kind === "compass" || s.field === "Skill proficiency") s.value = v;
     else s.add = evoItems(v, s.field !== "Experience");
+    s.edit = evoText(s);
   }
   s.aud = VIS.includes(d.aud) ? d.aud : "Only me";
   UI.modal = null;
@@ -794,12 +872,13 @@ A.evoDecide = (d) => {
   const s = byId("evolution", d.id);
   if (s.status !== "Pending") return deny("this suggestion has already been decided");
   s.before = evoCurrent(s);
+  s.proposed = evoProposed(s);
   s.status = d.v;
   s.by = myId();
   s.decidedAt = now();
   if (d.v === "Approved") evoApply(s);
-  audit("Profile evolution " + (d.v === "Approved" ? "accepted" : "rejected"), s.id, s.field + " · " + evoProv(s) + " · source: Learning Harvest " + s.hv + (s.origSug ? " · edited by the person" : "") + (d.v === "Approved" ? " — profile updated" : " — profile not changed"));
-  toast(d.v === "Approved" ? s.field + " updated in your profile. A new version was saved." : "Rejected. Your profile was not changed.");
+  audit("Profile evolution " + evoLab(s).toLowerCase(), s.id, s.field + " · " + evoProv(s) + " · source: Learning Harvest " + s.hv + (s.origSug ? " · edited by the person" : "") + (d.v === "Approved" ? " — profile updated" : " — profile and evidence unchanged"));
+  toast(d.v === "Approved" ? s.field + " updated in your profile" + (s.origSug ? " with your edits" : "") + ". A new version was saved." : "Rejected. " + CAND_REJ_TXT);
   ok();
 };
 // The only place a Harvest finding reaches the profile, and only from an acceptance by the person.
@@ -809,6 +888,8 @@ function evoApply(s) {
   const src = "Learning Harvest " + s.hv + (s.origSug ? " (edited by the person)" : "");
   const x = { src: { r: "harvest", p: { id: s.hv }, label: "Learning Harvest: " + ((hv0 && hv0.scopeName) || s.hv) } };
   const vis = s.aud || "Only me";
+  // JF-28: the final accepted version is kept next to the original proposal and the participant's edit.
+  s.final = s.kind === "compass" || s.field === "Skill proficiency" ? s.value : s.add.filter((v) => !evoHas(curItems(s.pid, s.field), v)).join(evoSep(s.field));
   if (s.kind === "compass") {
     const a = (S.compass[s.pid] = S.compass[s.pid] || {});
     const was = a[s.key];
@@ -1046,7 +1127,14 @@ route("privacy", "agreements", () => {
             { label: "Purpose", cell: (r) => r[3] },
           ],
         }),
-        `<span class="row wrap pf-acts">${B(ic("download", 16) + "Export my authorised records (JSON)", "exportMine", {}, "btn-s btn-sm")}${B("Request a correction", "go", { r: "privacy", tab: "req" })}</span>`,
+        `<span class="row wrap pf-acts">${B(ic("download", 16) + "Export my authorised records (JSON)", "exportMine", {}, "btn-s btn-sm")}${B("Request a correction", "go", { r: "privacy", tab: "req" })}</span>` +
+          // JF-91: past exports, and whether a later correction or withdrawal means they need review
+          ((S.exports || []).filter((x) => x.by === pid).length
+            ? `<div class="col" style="gap:4px;margin-top:10px"><span class="lbl">Your past exports</span>${(S.exports || [])
+                .filter((x) => x.by === pid)
+                .map((x) => `<p class="cap">${h(x.what)} · ${fmt(x.at)} · ${x.items.length} item${x.items.length === 1 ? "" : "s"} ${pill(x.state, x.state === "Current" ? "p-grey" : "p-amber")}${x.state !== "Current" ? " — a source in it was corrected or withdrawn since; do not reuse that copy" : ""}</p>`)
+                .join("")}</div>`
+            : ""),
         "pf-dv",
       );
   }
@@ -1259,13 +1347,23 @@ A.exportMine = () => {
     consents: S.consents[pid],
     evidence: S.evidence
       .filter((e) => e.owner === pid)
+      // JF-55: the five evidence dimensions, each as its own field (never combined, never a score)
       .map((e) => ({
         title: e.title,
         type: e.type,
-        level: e.level,
-        review: e.review,
+        ...evDimsOut(e),
       })),
   };
+  // JF-91: the export register records which evidence versions this export carried, so a later correction or
+  // withdrawal can mark it for review
+  (S.exports = S.exports || []).push({
+    id: uid("xp"),
+    by: pid,
+    at: now(),
+    what: "My records (JSON)",
+    items: S.evidence.filter((e) => e.owner === pid).map((e) => ({ kind: "evidence", id: e.id, ver: typeof evVer === "function" ? evVer(e) : 1, title: e.title })),
+    state: "Current",
+  });
   const blob = new Blob([JSON.stringify(data, null, 2)], {
     type: "application/json",
   });
@@ -1485,7 +1583,7 @@ route("pathway", "pathways", () => {
                 ls.some(pwCanView) ? mi("message", "Conversation & activity", "Choose from " + ls.filter(pwCanView).length + " pathway" + (ls.filter(pwCanView).length === 1 ? "" : "s"), "pwPick", { pid: p, v: "talk" }) : "",
                 ls.length ? (ls.some(pwEditable) ? mi("edit", "Edit pathway", ls.filter(pwEditable).length + " you can edit · choose one", "pwPick", { pid: p, v: "edit" }) : miOff("edit", "Edit pathway", "none of these pathways can be edited by you")) : "",
                 ...ls.filter((x) => x.state === "Draft" && x.by === myId()).map((x) => mi("refresh", "Revise and re-propose", h(x.name) + " · changes requested", "pwRevise", { id: x.id })),
-                c && pwCanNewVer(c) ? B(ic("refresh", 16) + menuT("Propose a changed version", "The participant accepts it before it replaces the current one"), "pwNewVer", { id: c.id }, "menu-i", 'role="menuitem"') : "", ["F", "M"].includes(r) && c && c.pid !== myId() && c.steps.some((s) => s.prior && !pwClosed(s)) ? B(ic("award", 16) + menuT("Recommend prior evidence", "Steps where approved evidence may count"), "pwActivity", { id: c.id }, "menu-i", 'role="menuitem"') : "",
+                c && pwCanNewVer(c) ? B(ic("refresh", 16) + menuT("Propose a changed version", "The participant accepts it before it replaces the current one"), "pwNewVer", { id: c.id }, "menu-i", 'role="menuitem"') : "", ["F", "M"].includes(r) && c && c.pid !== myId() && c.steps.some((s) => pwPriorOk(s) && !pwClosed(s)) ? B(ic("award", 16) + menuT("Recommend prior evidence", "Steps where approved evidence may count"), "pwActivity", { id: c.id }, "menu-i", 'role="menuitem"') : "",
               ].filter(Boolean).join(""),
             };
           },
@@ -1696,7 +1794,7 @@ const pwWho = (p) =>
   (p.acceptedAt ? ` · accepted by ${p.acceptedBy === myId() ? "you" : nm(p.acceptedBy || p.pid)} on ${fmt(p.acceptedAt)}` : p.state === PW_REC ? " · waiting for the participant to accept" : "");
 // Template steps are plain strings; an optional parallel `rules` list carries the design-time rules.
 // Without rules, each step needs the one before it (the editor lets the proposer change that).
-const PW_DESIGN = ["when", "cond", "from", "consent", "review", "prior"];
+const PW_DESIGN = ["when", "cond", "from", "consent", "review", "prior", "gov"];
 // Design-time rules of a step (what a template stores), without runtime fields.
 const pwDesignOf = (s) => {
   const r = { type: s.type, pre: (s.pre || []).slice(), rule: s.rule };
@@ -1737,7 +1835,7 @@ function pwEvMatches(p, i) {
   const s = p.steps[i];
   const keys = (s.t + " " + (s.rule || "")).toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 4 && !PW_STOP.has(w));
   return S.evidence
-    .filter((e) => e.owner === p.pid && e.review === "Approved")
+    .filter((e) => pwEvUsable(p, e))
     .map((e) => ({ e, n: keys.filter((k) => (e.title + " " + (e.claim || "")).toLowerCase().includes(k)).length }))
     .filter((x) => x.n > 0)
     .sort((a, b) => b.n - a.n)
@@ -1746,13 +1844,70 @@ function pwEvMatches(p, i) {
 // Prior evidence is an "authorised equivalent": when the participant selects it, a Reviewer confirms it
 // (Evidence proposed → Reviewer approved → Satisfied by prior evidence). A Reviewer may select it directly.
 const pwPriorNeedsReview = () => true;
+// JF-26 · CAP-03 / CAP-08. Prior evidence may satisfy a step only when its template explicitly permits it (prior)
+// and the step is not a Governance / Safety prerequisite (gov). A gov step is never satisfied by prior evidence,
+// whatever else is set: the participant completes it. pwPriorBar → the refusal reason, or "" when reuse is allowed.
+const PW_GOV_TXT = "Governance / Safety prerequisite — prior evidence can never satisfy it";
+const pwPriorBar = (s) =>
+  !s ? "this step does not exist" : s.gov ? "this step is a Governance / Safety prerequisite, so prior evidence can never satisfy it — it must be completed" : !s.prior ? "this step’s template does not permit prior evidence" : "";
+const pwPriorOk = (s) => !pwPriorBar(s);
+// Only the participant's own evidence that is Approved and still Active may be linked. pwEvBar → refusal reason or "".
+const pwEvBar = (p, e) =>
+  !e
+    ? "this evidence record does not exist"
+    : e.owner !== p.pid
+      ? "only the participant’s own evidence can satisfy a step"
+      : e.review !== "Approved"
+        ? `this evidence is “${e.review}”, not approved — only approved evidence can satisfy a step`
+        : (e.lifecycle || "Active") !== "Active"
+          ? `this evidence is ${String(e.lifecycle).toLowerCase()} — only active, approved evidence can satisfy a step`
+          : "";
+const pwEvUsable = (p, e) => !pwEvBar(p, e);
+// What a Reviewer validates before prior evidence satisfies a step: source, relevance, status and permissions.
+// Source, status and permissions are also checked by the system; a system failure cannot be overridden.
+const PW_PV = [
+  ["vsrc", "Source", "I checked the source: who issued it and that it belongs to this participant."],
+  ["vrel", "Relevance", "I checked relevance: it meets this step’s completion rule."],
+  ["vst", "Status", "I checked status: it is approved and active."],
+  ["vperm", "Permissions", "I checked permissions: its confidentiality and consent allow this use."],
+];
+function pwPvFacts(p, i, ev) {
+  const s = p.steps[i];
+  const need = s.consent ? consent(p.pid, s.consent) : "";
+  const sys = {
+    vsrc: !ev ? "Missing" : ev.owner === p.pid ? "" : "Not the participant’s evidence",
+    vrel: "",
+    vst: pwEvBar(p, ev) && ev && ev.owner === p.pid ? "Not approved and active" : "",
+    vperm: s.consent && need !== "Granted" ? `The step needs the “${consLabel(s.consent)}” permission, which is ${need.toLowerCase()}` : "",
+  };
+  const facts = {
+    vsrc: ev ? `${h(ev.source || "—")} · ${h(ev.type || "")} · owner ${nm(ev.owner)}${ev.reviewer ? " · approved by " + nm(ev.reviewer) : ""}${ev.limits ? `<span class="pw-why">Limits: ${h(ev.limits)}</span>` : ""}` : "—",
+    vrel: `<b>Step rule:</b> ${h(s.rule || PW_RULE_DEF)}<span class="pw-why"><b>Evidence claim:</b> ${h((ev && ev.claim) || "—")}</span>`,
+    vst: ev ? `${h(ev.review)} · ${h(ev.level || "")} · lifecycle ${h(ev.lifecycle || "Active")}` : "—",
+    vperm: ev ? `Confidentiality ${h(ev.conf || "Programme")} · visibility ${h(ev.vis || "—")}${ev.consent ? `<span class="pw-why">${h(ev.consent)}</span>` : ""}${s.consent ? `<span class="pw-why">Step permission “${h(consLabel(s.consent))}”: ${h(need)}</span>` : ""}` : "—",
+  };
+  return { sys, facts };
+}
+// The validation block of a Reviewer form: facts, a system check and a confirmation for each of the four.
+function pwPvBlock(f, p, i, ev) {
+  const { sys, facts } = pwPvFacts(p, i, ev);
+  return `<fieldset class="col" style="gap:10px;border:0;padding:0;margin:0"><legend class="lbl">Validate before approving</legend>${PW_PV.map(
+    ([k, l, c]) =>
+      `<div class="col" style="gap:4px"><span class="row wrap" style="gap:8px"><b>${l}</b>${k === "vrel" ? pill("Your judgement", "p-grey") : sys[k] ? pill("Fails: " + sys[k], "p-red") : pill("System check passed", "p-green")}</span><span class="cap">${facts[k]}</span>${fi(f, k, c, { type: "checkbox", req: true })}</div>`,
+  ).join("")}</fieldset>`;
+}
+// Validation rules: all four confirmed, and no system check failing.
+const pwPvRules = (p, i, ev) => {
+  const { sys } = pwPvFacts(p, i, ev);
+  return Object.fromEntries(PW_PV.map(([k, l]) => [k, [["req", "Confirm the " + l.toLowerCase() + " check."], ["fn", { f: () => !sys[k], m: l + " check fails: " + sys[k] + ". Return the step instead." }]]]));
+};
 function pwPriorHtml(p, i) {
   const s = p.steps[i];
-  if (!s.prior || pwClosed(s) || s.pend || p.pid !== myId() || p.state !== "Current") return "";
+  if (!pwPriorOk(s) || pwClosed(s) || s.pend || p.pid !== myId() || p.state !== "Current") return "";
   const x = pwStepState(p, i);
   if (![...PW_OPEN, PW_S.BLOCKED].includes(x.st)) return "";
   const m = pwEvMatches(p, i)[0];
-  const any = S.evidence.some((e) => e.owner === p.pid && e.review === "Approved");
+  const any = S.evidence.some((e) => pwEvUsable(p, e));
   if (!m && !any) return "";
   return `<div class="notice-q"><span aria-hidden="true">${ic("award", 16)}</span><div class="col" style="gap:4px;min-width:0">${
     m ? `<b>Existing evidence may satisfy this requirement: “${h(m.title)}”</b>` : "<b>Approved prior evidence may satisfy this step</b>"
@@ -1768,7 +1923,8 @@ function pwStepMeta(p, i, withState) {
     `<span class="pw-step-meta">${pill(s.type || "Mandatory", PW_TY_C[s.type] || "p-navy")}${withState ? pill(x.st, PW_ST_C[x.st]) : ""}<span class="cap">${h(pwPreTxt(p, s))}</span></span>` +
     `<span class="pw-why"><b>Completion rule:</b> ${h(s.rule || PW_RULE_DEF)}${s.review ? " · a Reviewer checks completion" : ""}${s.consent ? " · needs your “" + h(consLabel(s.consent)) + "” permission" : ""}</span>` +
     (s.type === "Conditional" ? `<span class="pw-why"><b>Applies when:</b> ${h(pwWhenTxt(s))}</span>` : "") +
-    (s.prior && !pwClosed(s) ? `<span class="pw-why">Approved prior evidence may satisfy this step${pwPriorNeedsReview(s) ? " once a Reviewer confirms it" : ""}.</span>` : "") +
+    (s.gov ? `<span class="pw-why"><b>${h(PW_GOV_TXT)}.</b></span>` : "") +
+    (pwPriorOk(s) && !pwClosed(s) ? `<span class="pw-why">Approved prior evidence may satisfy this step${pwPriorNeedsReview(s) ? " once a Reviewer confirms it" : ""}.</span>` : "") +
     (withState && x.st === PW_S.BLOCKED
       ? `<div class="notice-q pw-block"><span aria-hidden="true">${ic("lock", 16)}</span><div class="col" style="gap:2px;min-width:0"><b>Blocked</b><span class="cap"><b>Reason:</b> ${h(x.why)}</span><span class="cap"><b>Next action:</b> ${h(x.next)}${(x.all || []).some((b) => b.code === "consent") && p.pid === myId() ? " · " + L("Open My records & consent", "privacy", { tab: "consent" }) : ""}</span></div></div>`
       : "") +
@@ -1777,7 +1933,7 @@ function pwStepMeta(p, i, withState) {
       : "") +
     (withState && s.returned && !pwClosed(s) && !s.pend ? `<span class="pw-why"><b>Returned by ${nm(s.returned.by)}</b> on ${fmt(s.returned.at)}: “${h(s.returned.why)}”</span>` : "") +
     (s.st === "Satisfied by prior evidence"
-      ? `<span class="pw-why">Satisfied by prior evidence ${ev ? L(h(ev.title), "evidence", { id: ev.id }) : ""} · selected by ${nm(s.priorBy || s.recBy)}${s.priorOk ? " · confirmed by " + nm(s.priorOk) + " (Reviewer)" : s.recAccepted ? " · accepted by " + nm(p.pid) : ""}${s.priorAt || s.recAccepted ? " on " + fmt(s.priorAt || s.recAccepted) : ""}</span>`
+      ? `<span class="pw-why">Satisfied by prior evidence ${ev ? L(h(ev.title), "evidence", { id: ev.id }) : ""} · selected by ${nm(s.priorBy || s.recBy)}${s.priorOk ? " · confirmed by " + nm(s.priorOk) + " (Reviewer)" : s.recAccepted ? " · accepted by " + nm(p.pid) : ""}${s.priorAt || s.recAccepted ? " on " + fmt(s.priorAt || s.recAccepted) : ""}${s.priorChecks ? " · source, relevance, status and permissions validated" : ""}</span>`
       : "") +
     (s.done && s.reviewedBy ? `<span class="pw-why">Checked by ${nm(s.reviewedBy)} (Reviewer) on ${fmt(s.reviewedAt)}</span>` : "") +
     (s.early && !s.done ? `<span class="pw-why">An earlier completion record (${fmt(s.early.doneAt)}) is kept. It was made before step rules applied; complete the step again once it is open.</span>` : "")
@@ -1889,18 +2045,23 @@ A.pwFact = (d) => {
 // ---- prior evidence. A suggestion never completes a step. The participant (or a Reviewer) selects the evidence;
 // where review is required: Evidence proposed → Reviewer approved → Satisfied by prior evidence, with provenance.
 const pwStepReviewers = (p) => [...new Set(S.assign.filter((a) => a.ctx === p.ctx && a.status === "Active" && bundleActive(a, "Reviewer") && a.pid !== p.pid).map((a) => a.pid))];
-function pwApplyPrior(p, i, ev, by, okBy, why) {
+// Last line of defence: never applies to a step whose template does not permit it, to a Governance / Safety
+// prerequisite, or with evidence that is not the participant's approved, active evidence. → refusal reason or "".
+function pwApplyPrior(p, i, ev, by, okBy, why, checks) {
   const s = p.steps[i];
+  const bar = pwPriorBar(s) || pwEvBar(p, ev);
+  if (bar) return bar;
   delete s.pend;
-  Object.assign(s, { st: "Satisfied by prior evidence", priorEv: ev.id, priorBy: by, priorOk: okBy || null, priorAt: now(), priorWhy: why || "" });
+  Object.assign(s, { st: "Satisfied by prior evidence", priorEv: ev.id, priorBy: by, priorOk: okBy || null, priorAt: now(), priorWhy: why || "", priorChecks: checks || null });
   pwStepCand(p, i, s);
-  pwLog(p, `Step ${i + 1} “${s.t}” satisfied by prior evidence “${ev.title}” — selected by ${P(by).name}${okBy ? ", confirmed by " + P(okBy).name + " (Reviewer)" : ""}`);
+  pwLog(p, `Step ${i + 1} “${s.t}” satisfied by prior evidence “${ev.title}” — selected by ${P(by).name}${okBy ? ", confirmed by " + P(okBy).name + " (Reviewer)" : ""}${checks ? " after validating source, relevance, status and permissions" : ""}`);
+  return "";
 }
 function pwProposePrior(p, i, ev, why) {
   const s = p.steps[i];
   if (!pwPriorNeedsReview(s)) {
-    pwApplyPrior(p, i, ev, myId(), null, why);
-    return "Step " + (i + 1) + " is satisfied by prior evidence.";
+    const bar = pwApplyPrior(p, i, ev, myId(), null, why);
+    return bar ? "Refused: " + bar + "." : "Step " + (i + 1) + " is satisfied by prior evidence.";
   }
   s.pend = { kind: "prior", ev: ev.id, by: myId(), at: now(), why: why || "" };
   pwLog(p, `Selected approved evidence “${ev.title}” for step ${i + 1} “${s.t}” — waiting for a Reviewer`);
@@ -1910,7 +2071,7 @@ function pwProposePrior(p, i, ev, why) {
 A.pwUseEv = (d) => {
   const p = byId("pathways", d.id);
   const s = p.steps[d.i];
-  const evs = S.evidence.filter((e) => e.owner === p.pid && e.review === "Approved");
+  const evs = S.evidence.filter((e) => pwEvUsable(p, e));
   clearF("pwue");
   UI.form.pwue = { ev: d.ev || (evs.length === 1 ? evs[0].id : "") };
   modal("Use prior evidence for step " + (+d.i + 1), () =>
@@ -1928,7 +2089,11 @@ F.pwue = (d) => {
   if (!validate("pwue", d, { ev: [["req", "Choose the evidence."]], why: [["req", "Say why it meets the requirement."], ["min", 5]] })) return render();
   const p = byId("pathways", d.id);
   const ev = byId("evidence", d.ev);
-  if (!ev || ev.owner !== p.pid || ev.review !== "Approved") return deny("only your own approved evidence can satisfy a step");
+  const bar = pwPriorBar(p.steps[d.i]) || pwEvBar(p, ev);
+  if (bar) {
+    audit("Pathway prior evidence refused", p.id, `step ${+d.i + 1} · ${d.ev || "—"} · ${bar}`);
+    return deny(bar);
+  }
   const msg = pwProposePrior(p, +d.i, ev, d.why.trim());
   audit("Pathway prior evidence selected", p.id, `step ${+d.i + 1} · ${ev.id}`);
   pwCheckDone(p);
@@ -1941,7 +2106,7 @@ F.pwue = (d) => {
 A.pwPrior = (d) => {
   const p = byId("pathways", d.id);
   const s = p.steps[d.i];
-  const evs = S.evidence.filter((e) => e.owner === p.pid && e.review === "Approved");
+  const evs = S.evidence.filter((e) => pwEvUsable(p, e));
   const rv = pwStepReviewers(p).includes(myId());
   clearF("pwpe");
   UI.form.pwpe = { ev: (pwEvMatches(p, +d.i)[0] || evs[0] || {}).id || "" };
@@ -1952,23 +2117,33 @@ A.pwPrior = (d) => {
       ["Completion rule", h(s.rule || PW_RULE_DEF)],
     ])}${
       evs.length
-        ? fi("pwpe", "ev", "Approved evidence that meets the rule", { type: "select", req: true, ph: "Choose evidence", opts: evs.map((e) => [e.id, e.title + " · " + (e.level || "") + " · approved"]) })
+        ? fi("pwpe", "ev", "Approved evidence that meets the rule", { type: "select", req: true, ph: "Choose evidence", ch: rv ? "pwPeEv" : "", opts: evs.map((e) => [e.id, e.title + " · " + (e.level || "") + " · approved"]) })
         : banner("warn", "No approved evidence", nm(p.pid) + " has no approved evidence yet, so prior evidence cannot satisfy this step.")
-    }${fi("pwpe", "why", "Why it satisfies the step", { type: "textarea", rows: 2, req: true, max: 600 })}${banner(
+    }${fi("pwpe", "why", "Why it satisfies the step", { type: "textarea", rows: 2, req: true, max: 600 })}${rv && evs.length ? pwPvBlock("pwpe", p, +d.i, byId("evidence", fv("pwpe", "ev"))) : ""}${banner(
       "info",
       "",
       rv ? "As a Reviewer you select and confirm it: the step becomes Satisfied by prior evidence, with the evidence and your name recorded." : nm(p.pid) + " decides. The step stays open unless they accept" + (pwPriorNeedsReview(s) ? ", and a Reviewer then confirms it." : "."),
     )}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit" ${evs.length ? "" : "disabled"}>${rv ? "Apply evidence" : "Send suggestion"}</button></div></form>`,
   );
 };
+// Reviewer form: choosing other evidence redraws the validation facts for it.
+A.pwPeEv = () => {
+  snapForms();
+  render();
+};
 F.pwpe = (d) => {
-  if (!validate("pwpe", d, { ev: [["req", "Choose the evidence."]], why: [["req", "Say why it satisfies the step."], ["min", 5]] })) return render();
   const p = byId("pathways", d.id);
   const s = p.steps[d.i];
   const ev = byId("evidence", d.ev);
-  if (!ev || ev.owner !== p.pid || ev.review !== "Approved") return deny("only the participant’s approved evidence can satisfy a step");
-  if (pwStepReviewers(p).includes(myId())) {
-    pwApplyPrior(p, +d.i, ev, myId(), myId(), d.why.trim());
+  const rv = pwStepReviewers(p).includes(myId());
+  const bar = pwPriorBar(s) || (d.ev ? pwEvBar(p, ev) : "");
+  if (bar) {
+    audit("Pathway prior evidence refused", p.id, `step ${+d.i + 1} · ${d.ev || "—"} · ${bar}`);
+    return deny(bar);
+  }
+  if (!validate("pwpe", d, { ev: [["req", "Choose the evidence."]], why: [["req", "Say why it satisfies the step."], ["min", 5]], ...(rv ? pwPvRules(p, +d.i, ev) : {}) })) return render();
+  if (rv) {
+    pwApplyPrior(p, +d.i, ev, myId(), myId(), d.why.trim(), { by: myId(), at: now(), src: true, rel: true, st: true, perm: true });
     notify(p.pid, `${me().name} (Reviewer) confirmed that your evidence “${ev.title}” satisfies step ${+d.i + 1} of “${p.name}”`, "pathway");
     audit("Pathway prior evidence applied by Reviewer", p.id, `step ${+d.i + 1} · ${ev.id}`);
     pwCheckDone(p);
@@ -2004,18 +2179,21 @@ A.pwPriorDecide = (d) => {
 };
 // ---- Reviewer decisions on steps waiting for review (prior evidence, or a completion that needs checking)
 const pwStepCand = (p, i, s) =>
-  S.candidates.push({
-    id: uid("cd"),
-    pid: p.pid,
-    field: "Completed milestone",
-    value: s.t,
-    source: "Pathway milestone: step " + (i + 1) + " of “" + p.name + "”",
-    src: { r: "pathway", p: {}, label: p.name + " · step " + (i + 1) },
-    prov: "Activity-derived",
-    aud: "Only me",
-    status: "Pending",
-    at: now(),
-  });
+  S.candidates.push(
+    candNew({
+      pid: p.pid,
+      field: "Completed milestone",
+      value: s.t,
+      source: "Pathway milestone: step " + (i + 1) + " of “" + p.name + "”",
+      src: { r: "pathway", p: {}, label: p.name + " · step " + (i + 1) },
+      prov: "Activity-derived",
+      evs: s.priorEv ? [s.priorEv] : [],
+      why: s.priorEv
+        ? `Step ${i + 1} of “${p.name}” was satisfied by your approved prior evidence${s.priorOk ? ", confirmed by a Reviewer" : ""}.`
+        : `You completed step ${i + 1} of “${p.name}” (completion rule: ${s.rule || PW_RULE_DEF})${s.reviewedBy ? ", checked by a Reviewer" : ""}.`,
+      unc: "Shows that the step's completion rule was met. It is not an assessment of how well you did it.",
+    }),
+  );
 const pwPendItems = () =>
   S.pathways
     .filter((p) => inCtx(p) && p.state === "Current" && p.pid !== myId() && pwStepReviewers(p).includes(myId()))
@@ -2031,15 +2209,45 @@ A.pwStepRev = (d) => {
     );
   }
   const pe = s.pend;
-  if (pe.kind === "prior") pwApplyPrior(p, i, byId("evidence", pe.ev), pe.by, myId(), pe.why);
-  else {
-    delete s.pend;
-    Object.assign(s, { done: true, doneBy: pe.by, doneAt: pe.at, note: pe.note || "", files: pe.files || [], reviewedBy: myId(), reviewedAt: now() });
-    pwLog(p, `Reviewer ${me().name} confirmed step ${i + 1} “${s.t}” is complete`);
-    pwStepCand(p, i, s);
+  // Prior evidence is approved only through the validation form (source, relevance, status, permissions).
+  if (pe.kind === "prior") {
+    const ev = byId("evidence", pe.ev);
+    clearF("pwpv");
+    return modal("Validate prior evidence for step " + (i + 1), () =>
+      `<form data-f="pwpv" class="col pf-form" novalidate>${errSum("pwpv")}<input type="hidden" name="id" value="${p.id}"><input type="hidden" name="i" value="${i}">${dl([
+        ["Participant", nm(p.pid)],
+        ["Step", `Step ${i + 1}: ${h(s.t)}`],
+        ["Evidence", ev ? L(h(ev.title), "evidence", { id: ev.id }) : "—"],
+        ["Proposed by", nm(pe.by) + " · " + fmt(pe.at) + (pe.why ? `<span class="pw-why">“${h(pe.why)}”</span>` : "")],
+      ])}${pwPvBlock("pwpv", p, i, ev)}${banner("info", "", "Approve only when all four checks hold. If any fails, return the step with what is missing.")}<div class="actions">${B("Return instead", "pwStepRev", { id: p.id, i, v: "return" })}<button class="btn btn-p" type="submit">Approve</button></div></form>`,
+    );
   }
+  delete s.pend;
+  Object.assign(s, { done: true, doneBy: pe.by, doneAt: pe.at, note: pe.note || "", files: pe.files || [], reviewedBy: myId(), reviewedAt: now() });
+  pwLog(p, `Reviewer ${me().name} confirmed step ${i + 1} “${s.t}” is complete`);
+  pwStepCand(p, i, s);
   notify(p.pid, `${me().name} (Reviewer) approved step ${i + 1} “${s.t}” of “${p.name}”`, "pathway");
   audit("Pathway step review approved", p.id, `step ${i + 1} · ${pe.kind}`);
+  toast(pwCheckDone(p) ? "Approved. The pathway is now complete." : "Approved.");
+  ok();
+};
+// Reviewer approves proposed prior evidence after validating source, relevance, status and permissions.
+F.pwpv = (d) => {
+  const p = byId("pathways", d.id);
+  const i = +d.i;
+  const s = p.steps[i];
+  const pe = s.pend;
+  const ev = byId("evidence", pe.ev);
+  if (!validate("pwpv", d, pwPvRules(p, i, ev))) return render();
+  const bar = pwApplyPrior(p, i, ev, pe.by, myId(), pe.why, { by: myId(), at: now(), src: true, rel: true, st: true, perm: true });
+  if (bar) {
+    audit("Pathway prior evidence refused", p.id, `step ${i + 1} · ${pe.ev} · ${bar}`);
+    return deny(bar);
+  }
+  notify(p.pid, `${me().name} (Reviewer) approved step ${i + 1} “${s.t}” of “${p.name}”`, "pathway");
+  audit("Pathway step review approved", p.id, `step ${i + 1} · prior · source, relevance, status, permissions validated`);
+  UI.modal = null;
+  clearF("pwpv");
   toast(pwCheckDone(p) ? "Approved. The pathway is now complete." : "Approved.");
   ok();
 };
@@ -2095,7 +2303,19 @@ function pwCheckDone(p) {
   p.state = "Completed";
   const open = p.steps.filter((s) => !pwClosed(s));
   pwLog(p, "All required steps complete — pathway completed" + (open.length ? ` (optional not taken: ${open.map((s) => "“" + s.t + "”").join(", ")})` : ""));
-  S.candidates.push({ id: uid("cd"), pid: p.pid, field: "Completed learning activity", value: p.name, source: "Pathway completion: " + p.name, src: { r: "pathway", p: {}, label: p.name }, prov: "Activity-derived", aud: "Only me", status: "Pending", at: now() });
+  S.candidates.push(
+    candNew({
+      pid: p.pid,
+      field: "Completed learning activity",
+      value: p.name,
+      source: "Pathway completion: " + p.name,
+      src: { r: "pathway", p: {}, label: p.name },
+      prov: "Activity-derived",
+      evs: [...new Set(p.steps.map((s) => s.priorEv).filter(Boolean))],
+      why: `Every required step of the pathway “${p.name}” is closed.`,
+      unc: "Shows the pathway's steps were closed by their rules" + (open.length ? `; optional steps not taken: ${open.length}` : "") + ". It is not an assessment of how well you did them.",
+    }),
+  );
   return true;
 }
 // ---- step editor: up to five rows — title, type, rule, condition, date, review, prior evidence, dependencies.
@@ -2112,6 +2332,7 @@ function pwStepsToForm(steps) {
     o["s" + i + "fr"] = (s && s.from) || "";
     o["s" + i + "rv"] = s && s.review ? "yes" : "";
     o["s" + i + "pe"] = s && s.prior ? "yes" : "";
+    o["s" + i + "gv"] = s && s.gov ? "yes" : "";
     o["s" + i + "cs"] = (s && s.consent) || "";
     for (let j = 0; j < i; j++) o["s" + i + "p" + j] = s && (s.pre || []).includes(j) ? ((s.preDone || []).includes(j) ? "done" : "yes") : "";
   }
@@ -2129,10 +2350,10 @@ const pwRowsShown = (f) => {
 };
 const PW_LEAN_HIDE = ["w", "c", "fr", "cs"];
 // Review and dependency fields of step i: not offered on Create pathway; a template's values are carried unchanged.
-const pwLeanKeep = (i) => ["rv", "pe", ...[...Array(i).keys()].map((j) => "p" + j)];
+const pwLeanKeep = (i) => ["rv", "pe", "gv", ...[...Array(i).keys()].map((j) => "p" + j)];
 const pwRowMore = (f, i, lean) => {
   const d = UI.form[f] || {};
-  const k = ["w", "c", "fr", "rv", "pe", "cs", ...[...Array(i).keys()].map((j) => "p" + j)].filter((x) => !lean || !PW_LEAN_HIDE.includes(x));
+  const k = ["w", "c", "fr", "rv", "pe", "gv", "cs", ...[...Array(i).keys()].map((j) => "p" + j)].filter((x) => !lean || !PW_LEAN_HIDE.includes(x));
   return k.filter((x) => d["s" + i + x]).length;
 };
 // o.lean (Create pathway): no "Applies when", "Yes / no question", "Available from" or "Needs an optional permission"
@@ -2166,7 +2387,12 @@ ${
     : `<details class="pw-ed-more" data-open="${f + i}" ${open ? "open" : ""}><summary><span>Conditions, timing and review</span>${n ? `<span class="pill p-teal">${n} set</span>` : '<span class="cap">Optional</span>'}${ic("chev", 14)}</summary><div class="pw-ed-body">
 <div class="pw-ed-grid">${fi(f, s + "w", "Applies when (Conditional only)", { type: "select", opts: pwWhenOpts() })}${fi(f, s + "c", "Yes / no question", { max: 200, ph: "e.g. Will you run sessions outdoors?" })}${fi(f, s + "fr", "Available from", { type: "date" })}${fi(f, s + "cs", "Needs an optional permission", { type: "select", opts: [["", "None"], ...OPT_PURPOSES.map(([k, l]) => [k, l])] })}</div>
 <p class="help pw-ed-note">Conditions are stored, testable rules — never decided by AI. A permission holds back only this step; the rest of the pathway is unaffected.</p>
-<div class="pw-ed-checks">${fi(f, s + "rv", "Requires evidence review (a Reviewer approves completion)", { type: "checkbox" })}${fi(f, s + "pe", "May be satisfied by prior evidence (a Reviewer confirms it)", { type: "checkbox" })}</div>
+<div class="pw-ed-checks"><div>${fi(f, s + "rv", "Requires evidence review (a Reviewer approves completion)", { type: "checkbox" })}</div><div>${fi(f, s + "pe", "May be satisfied by prior evidence (a Reviewer confirms it)", { type: "checkbox" })}</div>${
+  // Only a template author marks or clears a Governance / Safety prerequisite; other editors carry it unchanged.
+  o.tpl
+    ? `<div>${fi(f, s + "gv", "Governance / Safety prerequisite (e.g. onboarding consent, safeguarding check) — prior evidence can never satisfy it", { type: "checkbox" })}</div>`
+    : `<input type="hidden" name="${s}gv" value="${h(d[s + "gv"] || "")}">${d[s + "gv"] ? `<span class="cap">${ic("lock", 14)} ${h(PW_GOV_TXT)} (set by the template).</span>` : ""}`
+}</div>
 ${pre.length ? `<div class="pw-ed-deps"><span class="lbl">Depends on</span><div class="pw-ed-grid">${pre.join("")}</div></div>` : ""}
 </div></details></div>`
 }`;
@@ -2212,6 +2438,10 @@ document.addEventListener(
 function pwStepRules(d, o = {}) {
   const n = [...Array(PW_ROWS).keys()].filter((i) => (d["s" + i + "t"] || "").trim()).length;
   const r = { s0t: [["fn", { f: () => n >= 3 && n <= 5, m: "Enter 3 to 5 steps." }]] };
+  // A Governance / Safety prerequisite can never be satisfied by prior evidence.
+  for (let i = 0; i < PW_ROWS; i++)
+    if ((d["s" + i + "t"] || "").trim() && d["s" + i + "gv"] === "yes" && d["s" + i + "pe"] === "yes")
+      r["s" + i + "pe"] = [["fn", { f: () => false, m: "This step is a Governance / Safety prerequisite, so prior evidence can never satisfy it. Untick prior evidence." }]];
   for (let i = 0; i < PW_ROWS; i++) {
     if (!(d["s" + i + "t"] || "").trim() || d["s" + i + "ty"] !== "Conditional") continue;
     if (o.lean && !d["s" + i + "w"]) {
@@ -2244,6 +2474,7 @@ function pwStepsRead(d) {
       ...(d["s" + i + "fr"] ? { from: d["s" + i + "fr"] } : {}),
       ...(d["s" + i + "rv"] === "yes" ? { review: true } : {}),
       ...(d["s" + i + "pe"] === "yes" ? { prior: true } : {}),
+      ...(d["s" + i + "gv"] === "yes" ? { gov: true } : {}),
       ...(d["s" + i + "cs"] ? { consent: d["s" + i + "cs"] } : {}),
       done: false,
     };
@@ -2251,7 +2482,7 @@ function pwStepsRead(d) {
 }
 const pwStepsSig = (steps) => JSON.stringify(steps.map((s) => [s.t, ...pwMatSig1(s)]));
 // Material = anything that changes what the participant must do. Rewording a step title is not material.
-const pwMatSig1 = (s) => [s.type, s.pre || [], s.preDone || [], s.rule, s.when || "", s.when === "ask" ? s.cond || "" : "", s.from || "", s.consent || "", !!s.review, !!s.prior];
+const pwMatSig1 = (s) => [s.type, s.pre || [], s.preDone || [], s.rule, s.when || "", s.when === "ask" ? s.cond || "" : "", s.from || "", s.consent || "", !!s.review, !!s.prior, !!s.gov];
 const pwMaterialSig = (steps) => JSON.stringify(steps.map(pwMatSig1));
 // Read-only preview of a template's steps (mode 1 proposals).
 const pwTplPreview = (tpl) => (tpl ? pwStepsList({ steps: pwStepsFromTpl(tpl), state: "Draft", pid: "" }, false) : "");
@@ -2267,6 +2498,15 @@ function profileMigrate() {
     if (!byId("templates", t.id)) S.templates.push(cp(t));
   });
   S.templates.forEach((t) => (t.ver = t.ver || 1));
+  // JF-26: Governance / Safety prerequisites marked in the seed reach stored templates and pathways (same step title).
+  sd.templates.forEach((t) => {
+    const x = byId("templates", t.id);
+    (t.rules || []).forEach((r, i) => r.gov && x && x.steps[i] === t.steps[i] && x.rules && x.rules[i] && (x.rules[i].gov = true));
+  });
+  sd.pathways.forEach((r) => {
+    const x = byId("pathways", r.id);
+    r.steps.forEach((st, i) => st.gov && x && x.steps[i] && x.steps[i].t === st.t && (x.steps[i].gov = true));
+  });
   sd.pathways.forEach((r) => {
     if (!byId("pathways", r.id) && byId("people", r.pid)) S.pathways.push(cp(r));
   });
@@ -2372,6 +2612,11 @@ function profileMigrate() {
     if (!c.aud) c.aud = "Only me";
     const ref = sd.candidates.find((x) => x.id === c.id);
     if (!c.src && ref && ref.src) c.src = ref.src;
+    // JF-28: rationale, uncertainty and evidence from the seed; the original proposal kept apart from any edit
+    ["why", "unc", "evs"].forEach((k) => ref && ref[k] && c[k] == null && (c[k] = JSON.parse(JSON.stringify(ref[k]))));
+    if (!c.proposed) c.proposed = c.orig || c.value;
+    if (c.edited == null && c.orig && c.orig !== c.value) c.edited = c.value;
+    if (c.status === "Accepted" && !c.final) c.final = c.value;
   });
   sd.candidates.forEach((c) => {
     if (!byId("candidates", c.id) && byId("people", c.pid)) S.candidates.push(JSON.parse(JSON.stringify(c)));

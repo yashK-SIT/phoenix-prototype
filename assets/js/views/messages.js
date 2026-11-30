@@ -288,11 +288,12 @@ function chatThread(kind, o, opts = {}) {
         ? (!mine ? B(ic('reply', 15), 'msgReply', { c: o.id, k: kind, id: m.id }, 'mtool', 'aria-label="Reply" title="Reply"') : '') +
           (m.q && !m.ans && (mine || acc.mod) ? B(ic('check', 15), 'msgAns', { c: o.id, k: kind, id: m.id }, 'mtool', 'aria-label="Mark answered" title="Mark answered"') : '') +
           (m.poll && !m.poll.closed && (mine || acc.mod) ? B(ic('lock', 15), 'chatPollClose', { c: o.id, k: kind, id: m.id }, 'mtool', 'aria-label="Close poll" title="Close poll"') : '') +
-          (acc.mod && !mine ? B(ic('eye', 15), 'msgHide', { c: o.id, k: kind, id: m.id }, 'mtool', 'aria-label="Hide message" title="Hide message (moderation)"') : '')
+          (acc.mod && !mine ? B(ic('eye', 15), 'msgHide', { c: o.id, k: kind, id: m.id }, 'mtool', 'aria-label="Hide message" title="Hide message (moderation)"') : '') +
+          (prmCan(kind, o, m) ? B(ic('upload', 15), 'msgPromote', { c: o.id, k: kind, id: m.id }, 'mtool', 'aria-label="Promote attachment to evidence" title="Promote attachment to evidence"') : '')
         : '';
       return (
         out +
-        `<div class="mrow ${mine ? 'mine' : ''} ${grouped ? 'grp' : ''}" id="msg-${m.id}">${!mine ? (grouped ? '<span class="mav-sp"></span>' : `<span class="av" title="${cvNm(o, m.by)}">${cvIni(o, m.by)}</span>`) : ''}<div class="mcol">${!mine && !grouped ? `<div class="mwho">${cvNm(o, m.by)}<span class="cap"> · ${h(roleIn(o, m.by))}</span></div>` : ''}<div class="mbub bubble ${mine ? 'me' : ''} ${m.hidden ? 'hid' : ''} ${m.q && !m.hidden ? 'q' : ''}">${rp ? `<a href="#msg-${rp.id}" class="mquote"><b>${rp.by ? cvNm(o, rp.by) : 'System'}</b><span>${h((rp.t || attOf(rp)?.n || '').slice(0, 90))}</span></a>` : ''}${m.q && !m.hidden ? `<div class="mqtag">${ic('question', 13)}${m.ans ? 'Question · answered' : 'Open question'}</div>` : ''}${m.hidden ? `<i>${h(m.t)}</i>` : m.poll ? chatPollHtml(kind, o, m, acc.mem && !acc.ro) : m.t ? `<div class="mtext">${h(m.t).replace(/\n/g, '<br>')}</div>` : ''}${a && !m.hidden ? attCard(a, mine) : ''}<div class="mmeta">${tm(m.at)}${mine ? `<span class="mtick ${allSeen ? 'seen' : ''}" title="${seen.length ? 'Seen by ' + h(seen.join(', ')) : 'Sent'}">${ic(seen.length ? 'checks' : 'check', 14)}</span>` : ''}</div></div></div>${toolBtns ? `<div class="mtools">${toolBtns}</div>` : ''}</div>`
+        `<div class="mrow ${mine ? 'mine' : ''} ${grouped ? 'grp' : ''}" id="msg-${m.id}">${!mine ? (grouped ? '<span class="mav-sp"></span>' : `<span class="av" title="${cvNm(o, m.by)}">${cvIni(o, m.by)}</span>`) : ''}<div class="mcol">${!mine && !grouped ? `<div class="mwho">${cvNm(o, m.by)}<span class="cap"> · ${h(roleIn(o, m.by))}</span></div>` : ''}<div class="mbub bubble ${mine ? 'me' : ''} ${m.hidden ? 'hid' : ''} ${m.q && !m.hidden ? 'q' : ''}">${rp ? `<a href="#msg-${rp.id}" class="mquote"><b>${rp.by ? cvNm(o, rp.by) : 'System'}</b><span>${h((rp.t || attOf(rp)?.n || '').slice(0, 90))}</span></a>` : ''}${m.q && !m.hidden ? `<div class="mqtag">${ic('question', 13)}${m.ans ? 'Question · answered' : 'Open question'}</div>` : ''}${m.hidden ? `<i>${h(m.t)}</i>` : m.poll ? chatPollHtml(kind, o, m, acc.mem && !acc.ro) : m.t ? `<div class="mtext">${h(m.t).replace(/\n/g, '<br>')}</div>` : ''}${a && !m.hidden ? attCard(a, mine) + prmTag(kind, m) : ''}<div class="mmeta">${tm(m.at)}${mine ? `<span class="mtick ${allSeen ? 'seen' : ''}" title="${seen.length ? 'Seen by ' + h(seen.join(', ')) : 'Sent'}">${ic(seen.length ? 'checks' : 'check', 14)}</span>` : ''}</div></div></div>${toolBtns ? `<div class="mtools">${toolBtns}</div>` : ''}</div>`
       );
     })
     .join('');
@@ -317,7 +318,7 @@ function chatThread(kind, o, opts = {}) {
       ? `<div class="mro">${ic('lock', 16)}<span>${h(acc.ro)}</span></div>`
       : `<form data-f="chat" class="composer ${asQ ? 'asq' : ''}" novalidate><input type="hidden" name="c" value="${o.id}"><input type="hidden" name="kind" value="${kind}">${reply ? `<div class="mreplying">${ic('reply', 14)}<div class="mreplying-t"><b>Replying to ${reply.by ? cvNm(o, reply.by) : 'system'}</b><span class="cap mprev">${h((reply.t || attOf(reply)?.n || '').slice(0, 90))}</span></div>${B(ic('x', 14), 'msgReplyX', {}, 'mtool', 'aria-label="Cancel reply"')}</div>` : ''}<div class="mpend" hidden>${ic('clip', 14)}<span class="fname"></span>${B(ic('x', 14), 'clearFile', {}, 'mtool', 'aria-label="Remove attachment"')}</div>
   <div class="mcomp"><label class="iconbtn mattach" title="Attach a file (up to ${uploadMaxMB()} MB)">${ic('clip')}<input type="file" name="f" data-chatfile="1" accept="${uploadAccept({ except: ['video'] })}" aria-label="Attach a file" class="sr"></label><textarea name="t" rows="1" class="mta" placeholder="Write a message" aria-label="Message" data-draft="${o.id}">${h(draft)}</textarea><button type="button" class="iconbtn mpollbtn" data-a="chatPoll" data-c="${o.id}" data-k="${kind}" aria-label="Create poll" title="Create poll">${ic('vote')}</button><button type="button" class="iconbtn mqbtn ${asQ ? 'on' : ''}" data-a="chatAsQ" data-id="${o.id}" aria-pressed="${asQ}" title="Send as a question">${ic('question')}</button><button class="btn btn-p msend" type="submit" aria-label="Send message" title="Send (Enter)">${ic('send', 18)}</button></div>
-  <div class="mhelp">${asQ ? '<b>Sending as a question.</b> ' : ''}Enter to send · Shift+Enter for a new line · files up to ${uploadMaxMB()} MB (approved types, scanned), video by link · members only</div></form>`
+  <div class="mhelp">${asQ ? '<b>Sending as a question.</b> ' : ''}Enter to send · Shift+Enter for a new line · files up to ${uploadMaxMB()} MB (approved types, scanned), video by link · members only${PRM_KINDS.includes(kind) ? ' · a file posted here is a message attachment only, not evidence; use Promote to submit it for review' : ''}</div></form>`
   }</section>`;
 }
 const roleIn = (o, pid) => {
@@ -435,6 +436,143 @@ A.msgHide = d => {
   m.att = null;
   audit('Chat message moderated', o.id, m.id);
   toast('Message hidden. The action is recorded in the audit log.');
+  ok();
+};
+// ---- JF-54 (CAP-14 / CAP-15, retains and extends BF-23): a file posted in a Circle, Rope Team or Action Workspace
+// conversation is a message attachment only. It never becomes evidence or a publishable record by itself. A deliberate
+// Promote action creates an evidence record and asks for title, owner, purpose, source, classification (access),
+// target object, intended audience, and confirmation of the right to share; provenance is captured from the message.
+// The record goes to review (Submitted, E0) and its release state is Not cleared until a disclosure review clears it.
+// A Rope Team conversation is private: its file goes into another space only when its author promotes it and confirms
+// that the people named or shown in it agreed.
+const PRM_KINDS = ['circles', 'ropes', 'rooms'];
+const prmMsg = d => {
+  const o = byId(d.k, d.c);
+  return [o, o && (o.chat || []).find(x => x.id === d.id)];
+};
+const prmCan = (kind, o, m) => PRM_KINDS.includes(kind) && !!m && !!attOf(m) && !m.hidden && !m.prom && memberOf(o) && sCan(kind, o, 'post') && o.state === 'Active' && can('evidence', 'CRM');
+const prmKindOf = id => PRM_KINDS.find(k => byId(k, id)) || null;
+const prmTargets = () => [...myCircles(), ...myRopes(), ...myRooms()].filter(s => s.state === 'Active');
+const prmSpLabel = s => ({ circles: 'Circle', ropes: 'Rope Team', rooms: WL() })[prmKindOf(s.id)] + ' · ' + s.name;
+const prmOut = (kind, o, target) => kind === 'ropes' && !!target && target !== o.id; // a private Rope file leaving the Rope Team
+const PRM_AUD = ['Programme only'];
+function prmTag(kind, m) {
+  if (!PRM_KINDS.includes(kind)) return '';
+  const e = m.prom && byId('evidence', m.prom.ev);
+  if (!e) return `<div class="cap mprm">${ic('clip', 12)} Message attachment only · not evidence</div>`;
+  const see = evVisible(e);
+  return `<div class="cap mprm">${ic('upload', 12)} Promoted by ${nm(m.prom.by)} to evidence · ${h(e.review)} · ${h(evRelStr(e))}${see ? ' · ' + L('Open', 'evidence', { id: e.id }) : ''}</div>`;
+}
+A.msgPromote = d => {
+  const [o, m] = prmMsg(d);
+  const a = attOf(m);
+  clearF('prm');
+  UI.form.prm = { title: a.n.replace(/\.[^.]+$/, ''), owner: m.by, source: 'Chat attachment · ' + CHAT_KINDS[d.k] + ' “' + o.name + '”', target: o.id, conf: d.k === 'ropes' ? 'Restricted' : 'Programme', aud: 'Programme only' };
+  A.prmForm(d);
+};
+A.prmTarget = (d, el) => {
+  snapForms();
+  UI.form.prm = { ...(UI.form.prm || {}), target: el.value };
+  render();
+};
+A.prmForm = d => {
+  const [o, m] = prmMsg(d);
+  const a = attOf(m);
+  const f = 'prm';
+  const owners = [...new Set([m.by, myId()])].map(p => [p, P(p).name + (p === m.by ? ' (posted the file)' : '') + (p === myId() ? ' (me)' : '')]);
+  modal('Promote attachment to evidence', () => {
+    const tgt = fv(f, 'target', o.id);
+    const out = prmOut(d.k, o, tgt);
+    return `<form data-f="prm" class="col fgap" novalidate>${errSum(f)}<input type="hidden" name="c" value="${o.id}"><input type="hidden" name="k" value="${d.k}"><input type="hidden" name="id" value="${m.id}">
+  ${banner('info', 'This file is a message attachment only', 'Promoting it creates an evidence record. It is reviewed before it counts, and its release state is Not cleared: it is not shared outside the programme until a disclosure review clears it for an audience. The message stays in the conversation.')}
+  <section class="col fgap"><h3 class="h3">Provenance</h3>${dl([['File', h(a.n) + (a.mb != null ? ' · ' + a.mb + ' MB' : '')], ['Posted by', nm(m.by)], ['Posted in', CHAT_KINDS[d.k] + ' · ' + h(o.name) + (d.k === 'ropes' ? ' <span class="cap">(private to the Rope Team)</span>' : '')], ['Posted at', fmt(m.at)], ['Promoted by', nm(myId())]])}</section>
+  ${fi(f, 'title', 'Title', { req: true, max: 120 })}
+  <div class="f2">${fi(f, 'owner', 'Owner', { type: 'select', req: true, opts: owners, help: 'Whose evidence this is. The other person is recorded as a contributor, so neither reviews it.' })}${fi(f, 'purpose', 'Purpose', { type: 'select', req: true, ph: 'Select', opts: EV_PURPOSES })}</div>
+  <div class="f2">${fi(f, 'type', 'Evidence type', { type: 'select', req: true, ph: 'Select', opts: EV_TYPES })}${fi(f, 'claim', 'Claim or metric it supports', { req: true })}</div>
+  ${fi(f, 'source', 'Source', { req: true, help: 'Where the file comes from. The chat message is recorded as its provenance.' })}
+  ${fi(f, 'target', 'Related object (where the evidence belongs)', { type: 'select', req: true, ch: 'prmTarget', opts: prmTargets().map(s => [s.id, prmSpLabel(s)]), help: 'Linked by reference. Its members can see the evidence, subject to the classification below.' })}
+  ${fi(f, 'conf', 'Classification (who can access it)', { type: 'select', req: true, opts: CONF.map(([k, x]) => [k, k + ' — ' + x]) })}
+  ${fi(f, 'aud', 'Intended audience', { type: 'select', req: true, opts: [...PRM_AUD, ...REL_AUD].map(x => [x, x === 'Programme only' ? 'Programme only — no outside audience' : REL_AUD_LABEL[x] + ' (needs disclosure review)']), help: 'Recorded for the disclosure review. Choosing an outside audience does not release the evidence.' })}
+  <div><span class="lbl">Release state</span>${pill('Not cleared', 'p-grey')} <span class="cap">Set on every promoted file. Only a disclosure review clears it.</span></div>
+  ${out ? banner('warn', 'Leaving a private Rope Team', 'This file was shared privately in the Rope Team. Only its author can promote it into another space, and only after confirming that the people named or shown in it agreed.') + (m.by !== myId() ? `<span class="emsg" role="alert">${ic('alert', 14)}You did not post this file, so you cannot move it out of the Rope Team. Choose the Rope Team as the related object, or ask ${nm(m.by)} to promote it.</span>` : '') : ''}
+  ${fi(f, 'rights', 'I confirm I have the right to share this file for this purpose: I created it, or its creator agreed to it being used as evidence.', { type: 'checkbox', req: true })}
+  ${out ? fi(f, 'consent', 'The people named or shown in this file agreed to it being shared outside the Rope Team, with ' + h((byId(prmKindOf(tgt), tgt) || {}).name || 'the chosen space') + '.', { type: 'checkbox', req: true }) : ''}
+  <div class="actions">${B('Cancel', 'closeM')}<button class="btn btn-p" type="submit">Promote and submit for review</button></div></form>`;
+  }, true);
+};
+F.prm = d => {
+  const [o, m] = prmMsg(d);
+  const a = attOf(m);
+  const kt = prmKindOf(d.target);
+  const tgt = kt && byId(kt, d.target);
+  const out = prmOut(d.k, o, d.target);
+  const rules = {
+    title: ['req'],
+    owner: [['fn', { f: v => [m.by, myId()].includes(v), m: 'Choose the owner.' }]],
+    purpose: ['req'],
+    type: ['req'],
+    claim: ['req'],
+    source: ['req'],
+    target: [['fn', { f: v => prmTargets().some(s => s.id === v), m: 'Choose a space you belong to.' }]],
+    conf: [['fn', { f: v => CONF.some(c => c[0] === v), m: 'Choose a classification.' }]],
+    aud: [['fn', { f: v => [...PRM_AUD, ...REL_AUD].includes(v), m: 'Choose the intended audience.' }]],
+    rights: [['req', 'Confirm you have the right to share this file.']],
+  };
+  if (out) {
+    rules.consent = [['req', 'Confirm that the people named or shown in this file agreed.']];
+    if (m.by !== myId()) rules.target = [['fn', { f: () => false, m: 'Only the person who posted this file can move it out of the Rope Team.' }]];
+  }
+  if (!validate('prm', d, rules)) return render();
+  const others = [m.by, myId()].filter(p => p !== d.owner);
+  const prov = { from: 'Chat attachment', kind: d.k, space: o.id, msg: m.id, author: m.by, postedAt: m.at, file: a.n, by: myId(), at: now() };
+  const ev = {
+    id: uid('ev'),
+    owner: d.owner,
+    title: d.title.trim(),
+    type: d.type,
+    claim: d.claim.trim(),
+    linked: [tgt.id],
+    project: (spaceProject(tgt.id) || {}).id || null,
+    format: 'File upload',
+    file: a.n,
+    sizeMB: a.mb || 0,
+    source: d.source.trim(),
+    purpose: d.purpose,
+    consent: out ? 'Author confirmed the people named or shown agreed to sharing outside the Rope Team' : 'Right to share confirmed at promotion',
+    rights: { by: myId(), at: now(), consent: !!out },
+    prov,
+    intendedAud: d.aud,
+    sens: 'Not recorded',
+    vis: kt === 'circles' ? 'Circle' : kt === 'ropes' ? 'Rope Team' : 'Room',
+    retention: 'Programme duration',
+    review: 'Submitted',
+    level: 'E0',
+    conf: d.conf,
+    reviewer: null,
+    limits: '',
+    lifecycle: 'Active',
+    release: 'Not cleared',
+    cleared: [],
+    comments: [],
+    history: [
+      { at: today(), by: myId(), t: 'Promoted from a chat attachment (' + a.n + ', posted by ' + P(m.by).name + ' in ' + CHAT_KINDS[d.k] + ' “' + o.name + '”) by ' + me().name },
+      { at: today(), by: myId(), t: 'Right to share confirmed' + (out ? '; consent of the people named or shown confirmed by the author' : '') },
+      { at: today(), by: myId(), t: 'Submitted · Support E0 · Confidentiality ' + d.conf + ' · Lifecycle Active · Release not cleared · Intended audience: ' + d.aud },
+    ],
+    ...Object.fromEntries(EV_ROLES.map(([k]) => [k, k === 'contributors' ? others : []])),
+    recusals: [],
+    assignee: null,
+  };
+  S.evidence.push(ev);
+  evAssign(ev);
+  m.prom = { ev: ev.id, by: myId(), at: now() };
+  sysMsg(o, me().name + ' promoted “' + a.n + '” to evidence for review (release: Not cleared)');
+  if (d.owner !== myId()) notify(d.owner, 'A chat attachment was promoted to evidence in your name: ' + ev.title + '. It is now in review.', 'evidence', { id: ev.id });
+  if (m.by !== myId() && m.by !== d.owner) notify(m.by, me().name + ' promoted your file “' + a.n + '” to evidence', 'evidence', { id: ev.id });
+  audit('Chat attachment promoted to evidence', ev.id, CHAT_KINDS[d.k] + ' ' + o.id + ' → ' + tgt.id + ' · ' + d.conf + ' · Not cleared');
+  UI.modal = null;
+  clearF('prm');
+  toast('Promoted to evidence and sent for review. Release: Not cleared.');
   ok();
 };
 A.chatQSum = d => {

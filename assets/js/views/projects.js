@@ -164,7 +164,7 @@ route('newproject', 'aireq', () => {
         '',
         [['My projects', 'projects'], ['New project']],
       ) +
-      `<div class="g12 np-wrap"><form data-f="np" class="card c8 col np-form" novalidate>${errSum(f)}<input type="hidden" name="id" value="${pr ? pr.id : ''}">
+      `<div class="g12 np-wrap"><form data-f="np" class="card c8 col np-form" novalidate>${errSum(f)}<input type="hidden" name="id" value="${pr ? pr.id : ''}">${npFromLr()}
   <div class="np-sec"><div class="np-sh"><span class="np-n" aria-hidden="true">1</span><h2 class="h3">The idea</h2></div>
   <fieldset class="np-fs col"><legend class="lbl">What are you starting with? <span class="req">*</span></legend><div class="g3 np-choices">${[
     ['Need', 'Something you or a community lacks.'],
@@ -217,6 +217,13 @@ A.npBack = () => {
   UI.tab.npStage = 'intake';
   render();
 };
+// JF-92: a project can start from released learning reused in a space. It is a new Draft: it needs its own
+// submission, approval, members and mandate. The LearningReference is recorded; nothing from the Harvest is copied.
+const npLr = () => (UI.p.lr && typeof lrRefs === 'function' ? lrRefs().find(r => r.id === UI.p.lr && r.state === 'Active') : null);
+const npFromLr = () => {
+  const r = npLr();
+  return r ? `<input type="hidden" name="lr" value="${r.id}">` + banner('info', 'Starting from reused learning', 'From “' + h(r.title) + '” v' + r.ver + ' (' + h(r.attribution) + '). Limits: ' + h(r.limits) + '. This creates a new Draft project: it needs its own approval, members and mandate. Nothing from the Harvest is copied.') : '';
+};
 F.np = (d, form) => {
   const sub = d.go || 'gen';
   if (!validate('np', d, { type: ['req'], title: ['req'], desc: ['req', ['min', 40]], country: countryRules() })) return render();
@@ -233,6 +240,13 @@ F.np = (d, form) => {
       history: [],
     };
     S.projects.push(p);
+    const lr = d.lr && typeof lrRefs === 'function' ? lrRefs().find(r => r.id === d.lr && r.state === 'Active') : null;
+    if (lr) {
+      p.fromLearning = lr.id;
+      p.history.push({ at: today(), t: 'Started from reused learning: ' + lr.title + ' v' + lr.ver + ' (LearningReference ' + lr.id + '). New project; needs its own approval.' });
+      (lr.uses = lr.uses || []).push({ project: p.id, by: myId(), at: now() });
+      audit('Project started from reused learning', p.id, lr.id + ' · ' + lr.hv + ' v' + lr.ver);
+    }
   }
   const own = (d.areaOther || '').split(',').map(x => x.trim()).filter(Boolean).map(x => x.slice(0, 40));
   const tags = [...new Set([...[].concat(d.tags || []), ...own].map(x => x.trim()).filter(Boolean))];
@@ -663,7 +677,7 @@ function finReady(p) {
   const ms = rm ? rm.milestones : [];
   const done = ms.filter(m => m.status === 'Achieved').length;
   const ev = S.evidence.filter(e => e.linked.includes(p.room) && e.review === 'Approved').length;
-  const open = rm ? rm.tasks.filter(k => !['Done', 'Declined'].includes(k.status)).length : 0;
+  const open = rm ? rm.tasks.filter(k => !['Done', 'Declined', 'Cancelled'].includes(k.status)).length : 0;
   return `<ul class="gate prj-gate"><li class="${ms.length && done === ms.length ? 'ok' : ''}">${ic(ms.length && done === ms.length ? 'check' : 'clock', 15)}<span>Milestones achieved: ${done} of ${ms.length}</span></li><li class="${ev ? 'ok' : ''}">${ic(ev ? 'check' : 'clock', 15)}<span>Approved evidence linked: ${ev}</span></li><li class="${open ? '' : 'ok'}">${ic(open ? 'clock' : 'check', 15)}<span>Open tasks: ${open}</span></li></ul>${ms.length && done < ms.length ? banner('warn', 'Not every milestone is achieved yet', 'You can still submit; your Faculty/Steward decides whether milestones and objectives are met and may request changes.') : ''}`;
 }
 A.submitFinal = d => {
@@ -711,15 +725,16 @@ A.finalReview = d => {
     .map(id => byId('circles', id) || byId('ropes', id))
     .filter(o => o && o.state === 'Active')
     .forEach(o => sysMsg(o, 'Linked project “' + p.title + '” was approved and closed. This space continues until its own owner closes it.'));
-  S.candidates.push({
-    id: uid('cd'),
+  S.candidates.push(candNew({
     pid: p.owner,
     field: 'Completed project/role participation',
     value: p.title + ' (project owner)',
     source: 'Project closure',
+    src: { r: 'project', p: { id: p.id }, label: p.title },
     prov: 'Activity-derived',
-    status: 'Pending',
-  });
+    why: 'Final deliverables for “' + p.title + '” were approved and the project closed, with you as its owner.',
+    unc: 'Records your role in the project. It is not an assessment of your contribution.',
+  }));
   notify(
     p.owner,
     'Deliverables approved. “' + p.title + '” is closed.' + (hv ? '' : ' A final Learning Harvest is still needed.'),

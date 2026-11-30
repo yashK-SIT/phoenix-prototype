@@ -124,6 +124,52 @@ async function main() {
     }
   }
 
+  try {
+    await priorEvidenceSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-26 prior evidence: ' + e.message);
+  }
+  try {
+    await profileEvolutionSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-28 profile evolution: ' + e.message);
+  }
+  try {
+    await spaceLinkSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-35 space links: ' + e.message);
+  }
+  try {
+    await taskAcceptanceSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-48 task acceptance: ' + e.message);
+  }
+  try {
+    await chatPromoteSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-54 chat attachment promotion: ' + e.message);
+  }
+  try {
+    await evidenceDimsSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-55 evidence dimensions: ' + e.message);
+  }
+  try {
+    await releaseGateSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-58 release gate: ' + e.message);
+  }
+  try {
+    await correctionSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-91 correction propagation: ' + e.message);
+  }
+  try {
+    await learningReuseSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-92 learning reuse: ' + e.message);
+  }
+
   await browser.close();
   console.log(ok.join('\n'));
   if (fails.length) {
@@ -131,6 +177,817 @@ async function main() {
     process.exit(1);
   }
   console.log('\nAll role sidebar smokes passed.');
+}
+
+// JF-26 (CAP-03 / CAP-08): prior approved evidence satisfies a step only where the template permits it and a Reviewer
+// validates source, relevance, status and permissions. It never satisfies a Governance / Safety prerequisite, and
+// unapproved evidence is refused. Tests one permitted reuse and the refused bypasses.
+async function switchTo(page, pid) {
+  await page.evaluate(() => {
+    S.session = null;
+    save();
+  });
+  await page.reload();
+  const summary = page.locator('details.auth-demo summary');
+  if ((await summary.count()) && !(await page.locator('details.auth-demo[open]').count())) await summary.click();
+  await page.click(`button.demo-acc[data-pid="${pid}"]`);
+  await page.waitForSelector('aside.side', { timeout: 10000 });
+}
+async function priorEvidenceSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-26: ' + m);
+  await demoLogin(page, 'p2'); // Facilitator with the Reviewer bundle, fresh demo data
+
+  // Permitted reuse: the 2025 certificate (ev6) for "Facilitation fundamentals" (pw5 step 2), through the Reviewer form.
+  await page.evaluate(() => go('pathway'));
+  await page.click('button[data-a="pwStepRev"][data-id="pw5"][data-i="1"][data-v="ok"]');
+  await page.waitForSelector('form[data-f="pwpv"]', { timeout: 5000 });
+  const form = await page.locator('form[data-f="pwpv"]').innerText();
+  chk(['Source', 'Relevance', 'Status', 'Permissions'].every((x) => form.includes(x)), 'Reviewer form shows source, relevance, status and permissions');
+  await page.click('form[data-f="pwpv"] button[type="submit"]');
+  const errs = await page.locator('form[data-f="pwpv"] .emsg').count();
+  let s = await page.evaluate(() => byId('pathways', 'pw5').steps[1]);
+  chk(errs === 4 && s.pend && !s.st, 'approval without the four checks is refused');
+  for (const k of ['vsrc', 'vrel', 'vst', 'vperm']) await page.check(`form[data-f="pwpv"] input[name="${k}"]`);
+  await page.click('form[data-f="pwpv"] button[type="submit"]');
+  s = await page.evaluate(() => byId('pathways', 'pw5').steps[1]);
+  chk(s.st === 'Satisfied by prior evidence' && s.priorEv === 'ev6' && s.priorOk === 'p2' && !!s.priorChecks, 'permitted reuse: certificate satisfies “Facilitation fundamentals” after validation');
+
+  // Refused bypass: prior evidence on the Safeguarding step (pw5 step 4), by every route, even if prior were set on it.
+  let r = await page.evaluate(() => {
+    const p = byId('pathways', 'pw5');
+    const st = p.steps[3];
+    const before = JSON.stringify(st);
+    const out = { gov: !!st.gov, apply: G.pwPrior({ id: 'pw5', i: 3 }) };
+    F.pwpe({ id: 'pw5', i: '3', ev: 'ev6', why: 'Certificate covers it', vsrc: 'yes', vrel: 'yes', vst: 'yes', vperm: 'yes' });
+    st.prior = true;
+    out.withPrior = [G.pwPrior({ id: 'pw5', i: 3 }), G.pwUseEv({ id: 'pw5', i: 3 }), pwApplyPrior(p, 3, byId('evidence', 'ev6'), 'p2', 'p2', 'x')];
+    delete st.prior;
+    st.pend = { kind: 'prior', ev: 'ev6', by: 'p9', at: now(), why: 'x' };
+    out.pending = [G.pwStepRev({ id: 'pw5', i: 3, v: 'ok' }), G.pwpv({ id: 'pw5', i: 3 })];
+    out.canReturn = G.pwStepRev({ id: 'pw5', i: 3, v: 'return' });
+    delete st.pend;
+    out.unchanged = before === JSON.stringify(st);
+    return out;
+  });
+  const gov = (x) => /Governance \/ Safety/.test(String(x));
+  chk(r.gov && gov(r.apply) && r.withPrior.every(gov) && r.pending.every(gov) && r.canReturn === true && r.unchanged, 'refused bypass: prior evidence never satisfies the Safeguarding step');
+
+  // Refused unapproved evidence: Reviewer approval and direct apply.
+  r = await page.evaluate(() => {
+    const st = byId('pathways', 'pw5').steps[1];
+    ['st', 'priorEv', 'priorBy', 'priorOk', 'priorAt', 'priorWhy', 'priorChecks'].forEach((k) => delete st[k]);
+    const ev = byId('evidence', 'ev6');
+    st.pend = { kind: 'prior', ev: 'ev6', by: 'p9', at: now(), why: 'x' };
+    ev.review = 'Needs Revision';
+    const a = G.pwpv({ id: 'pw5', i: 1 });
+    ev.review = 'Approved';
+    ev.lifecycle = 'Withdrawn';
+    const b = G.pwpv({ id: 'pw5', i: 1 });
+    ev.lifecycle = 'Active';
+    delete st.pend;
+    ev.review = 'Submitted';
+    F.pwpe({ id: 'pw5', i: '1', ev: 'ev6', why: 'Certificate covers it', vsrc: 'yes', vrel: 'yes', vst: 'yes', vperm: 'yes' });
+    const c = st.st || (st.pend ? 'pending' : '');
+    ev.review = 'Approved';
+    save();
+    return { a, b, c };
+  });
+  chk(/not approved/.test(r.a) && /withdrawn/.test(r.b) && !r.c, 'unapproved or withdrawn evidence is refused by the Reviewer routes');
+
+  // Mentor links approved evidence where the template allows; refused elsewhere; participant cannot accept it once unapproved.
+  await switchTo(page, 'p3');
+  r = await page.evaluate(() => [G.pwPrior({ id: 'pw5', i: 1 }), G.pwPrior({ id: 'pw5', i: 0 }), G.pwPrior({ id: 'pw5', i: 3 })]);
+  chk(r[0] === true && /does not permit/.test(r[1]) && gov(r[2]), 'mentor links evidence only where the template permits it, never on Safeguarding');
+  await page.evaluate(() => F.pwpe({ id: 'pw5', i: '1', ev: 'ev6', why: 'Your 2025 certificate covers it' }));
+  await page.evaluate(() => {
+    byId('evidence', 'ev6').review = 'Rejected';
+    save();
+  });
+  await switchTo(page, 'p9');
+  r = await page.evaluate(() => {
+    const g = G.pwPriorDecide({ id: 'pw5', i: 1, v: 'accept' });
+    A.pwPriorDecide({ id: 'pw5', i: 1, v: 'accept' });
+    const st = byId('pathways', 'pw5').steps[1];
+    return { g, moved: !!st.pend || !!st.st, decline: G.pwPriorDecide({ id: 'pw5', i: 1, v: 'decline' }) };
+  });
+  chk(/not approved/.test(r.g) && !r.moved && r.decline === true, 'participant cannot accept a suggestion whose evidence is no longer approved');
+
+  // Template author cannot permit prior evidence on a Governance / Safety step.
+  await switchTo(page, 'p7');
+  r = await page.evaluate(() => {
+    const d = { name: 'x', ...pwStepsToForm(pwStepsFromTpl(byId('templates', 't5'))) };
+    d.s3pe = 'yes';
+    const valid = validate('tple', d, pwStepRules(d));
+    const e = (UI.err.tple || {}).s3pe || '';
+    clearF('tple');
+    return { valid, e, marked: d.s3gv === 'yes' };
+  });
+  chk(r.marked && !r.valid && gov(r.e), 'template editor refuses prior evidence on a Governance / Safety step');
+}
+
+// JF-28 (CAP-03 / CAP-09): a profile change is a candidate. Each shows source, rationale, field, proposed text,
+// visibility and uncertainty; the participant accepts, edits or rejects; original, edit and final version are kept;
+// rejection leaves evidence unchanged and records no score. Example: a Harvest suggests facilitation.
+async function profileEvolutionSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-28: ' + m);
+  await demoLogin(page, 'p1'); // fresh demo data
+  await page.evaluate(() => go('profile', { tab: 'cand' }));
+  await page.waitForSelector('button[data-a="candDlg"][data-id="cd3"]', { timeout: 5000 });
+  let txt = await page.locator('main').innerText();
+  chk(['Source:', 'Rationale:', 'Uncertainty:', 'Visibility if accepted:'].every((x) => txt.includes(x)), 'each candidate shows source, rationale, uncertainty and visibility');
+
+  // Edit, then accept
+  await page.click('button[data-a="candDlg"][data-id="cd3"][data-edit="1"]');
+  await page.waitForSelector('form[data-f="ce"]');
+  await page.fill('form[data-f="ce"] [name="value"]', 'Stakeholder mapping with residents');
+  await page.click('form[data-f="ce"] button[type="submit"]');
+  let r = await page.evaluate(() => {
+    const c = byId('candidates', 'cd3');
+    return { proposed: c.proposed, edited: c.edited, final: c.final, out: candOutcome(c) };
+  });
+  chk(r.proposed === 'Stakeholder mapping' && r.edited === 'Stakeholder mapping with residents' && r.final === r.edited && r.out === 'Accepted with edits', 'original proposal, participant edit and final version kept; “Accepted with edits”');
+
+  // Reject: evidence unchanged, no claim, no score
+  const before = await page.evaluate(() => ({ ev: JSON.stringify(byId('evidence', 'ev1')), keys: JSON.stringify(Object.keys(S)) }));
+  await page.click('button[data-a="cand"][data-id="cd1"][data-v="Rejected"]');
+  r = await page.evaluate(() => ({ st: byId('candidates', 'cd1').status, ev: JSON.stringify(byId('evidence', 'ev1')), keys: JSON.stringify(Object.keys(S)), claim: S.claims.some((c) => c.from === 'cd1') }));
+  chk(r.st === 'Rejected' && r.ev === before.ev && r.keys === before.keys && !r.claim && !/score/i.test(r.keys), 'rejection leaves the profile and evidence unchanged and records no score');
+
+  // Harvest suggests facilitation; the participant edits and accepts, or rejects
+  r = await page.evaluate(() => {
+    const room = S.rooms.find((x) => memberOf(x, 'p1'));
+    const hv = { id: 'hvSmoke', subject: 'p1', scope: room ? room.id : null, scopeName: 'Smoke Harvest', state: 'Approved', ai: false, at: now(), sections: { skillsDem: 'Facilitation', interests: 'Community energy cooperatives', what: 'x', test: '' } };
+    S.harvests.push(hv);
+    const list = evoGenerate(hv);
+    const sk = list.find((s) => s.field === 'Skills');
+    const it = list.find((s) => s.field === 'Interests');
+    const ev = JSON.stringify(S.evidence);
+    UI.form.evoe = {};
+    F.evoe({ id: sk.id, value: 'Facilitating small community workshops', aud: 'Only me' });
+    A.evoDecide({ id: it.id, v: 'Rejected' });
+    return { sk: { proposed: sk.proposed, edit: sk.edit, final: sk.final, lab: evoLab(sk), unc: sk.unc, reason: sk.reason }, rej: it.status, evSame: ev === JSON.stringify(S.evidence) };
+  });
+  chk(r.sk.proposed === 'Facilitation' && r.sk.unc && r.sk.reason && r.sk.edit === 'Facilitating small community workshops' && r.sk.final === r.sk.edit && r.sk.lab === 'Accepted with edits', 'Harvest suggestion keeps proposal, edit and final version, with rationale and uncertainty');
+  chk(r.rej === 'Rejected' && r.evSame, 'rejecting a Harvest suggestion leaves evidence unchanged');
+}
+
+// JF-35 (CAP-02 / CAP-04 / CAP-13): a SpaceLink records source/destination, relationship, purpose, initiator,
+// approving authority and decision, date, visibility, cycle and record references, and shares approved metadata by
+// reference only. Example: an Action Room shares a released failure summary with a Circle; its evidence stays put.
+async function signInAs(page, pid) {
+  await page.goto(BASE + '/index.html');
+  await page.evaluate(() => {
+    // S is a script-level const, not a window property
+    if (typeof S !== 'undefined' && S.session) {
+      S.session = null;
+      save();
+    }
+  });
+  await page.reload();
+  await page.waitForSelector('details.auth-demo, button.demo-acc', { timeout: 10000 });
+  await page.evaluate((p) => startSession(P(p)), pid);
+  await page.evaluate(() => {
+    const st = agrState(asg());
+    if (st && st.st !== AGR_OK) F.agr({ mode: 'update', g: st.g.id, a1: 'yes', a2: 'yes' });
+  });
+}
+async function spaceLinkSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-35: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data
+  await signInAs(page, 'p10'); // lead of Action Room ar1
+  await page.evaluate(() => {
+    const base = { tpl: 2, scope: 'ar1', subject: 'p10', ai: false, ver: 1, by: 'p10', at: today(), contrib: [], dissent: [], approvedBy: 'p2', cycle: 1 };
+    S.harvests.push({ ...base, id: 'hvSmokeF', scopeName: 'Ward 3 canopy — cycle 1 lessons', state: 'Released', cleared: [{ aud: 'Organisation report', at: today() }], sections: { negative: 'Survey forms were too long; residents stopped halfway.' } });
+    S.harvests.push({ ...base, id: 'hvSmokeD', scopeName: 'Draft harvest', state: 'Draft', cleared: [], sections: { negative: 'draft only' } });
+    save();
+  });
+  await page.evaluate(() => go('room', { id: 'ar1' }));
+  await page.click('button[data-a="linkExisting"][data-id="ar1"]');
+  await page.waitForSelector('form[data-f="lkx"]');
+  const form = await page.locator('form[data-f="lkx"]').innerText();
+  chk(['Approving authority', 'Purpose', 'Authorising decision', 'Visibility', 'Share records by reference'].every((x) => form.includes(x)) && !form.includes('Draft harvest'), 'link form records authority, purpose, decision, visibility and offers only approved/released Harvests');
+  const before = await page.evaluate(() => JSON.stringify([byId('circles', 'ci1').members, byId('circles', 'ci1').docs, S.evidence, S.harvests.length]));
+  await page.selectOption('form[data-f="lkx"] [name="to"]', 'ci1');
+  await page.fill('form[data-f="lkx"] [name="purpose"]', 'Carry cycle 1 lessons into the Circle');
+  await page.fill('form[data-f="lkx"] [name="decision"]', 'Room decision 14 Nov');
+  await page.selectOption('form[data-f="lkx"] [name="vis"]', 'dest');
+  await page.check('form[data-f="lkx"] [name="r_hvSmokeF"]');
+  await page.click('form[data-f="lkx"] button[type="submit"]');
+  const r = await page.evaluate(() => {
+    const l = allLinks().find((x) => x.source_id === 'ar1' && x.target_id === 'ci1');
+    return l && { l, refused: (() => { const n = allLinks().length; F.lkx({ k: 'rooms', id: 'ar1', to: 'ci1', type: 'related-to', purpose: 'p', decision: 'd', r_hvSmokeD: 'yes' }); return allLinks().length === n; })() };
+  });
+  const l = r && r.l;
+  chk(l && l.target_type === 'circles' && l.link_type === 'related-to' && l.purpose && l.created_by === 'p10' && l.created_at && l.authority.by === 'p10' && /lead/i.test(l.authority.as) && l.decision === 'Room decision 14 Nov' && l.vis === 'dest' && l.cycle === 1 && l.refs.length === 1 && l.refs[0].id === 'hvSmokeF', 'SpaceLink stores every required field and the record reference');
+  chk(r && r.refused, 'a draft Harvest cannot be referenced');
+  const after = await page.evaluate(() => JSON.stringify([byId('circles', 'ci1').members, byId('circles', 'ci1').docs, S.evidence, S.harvests.length]));
+  chk(before === after, 'reference only: no members, documents, evidence or Harvests copied');
+  await signInAs(page, 'p9'); // Circle member outside the Action Room
+  await page.evaluate(() => go('circle', { id: 'ci1', tab: 'about' }));
+  await page.waitForSelector('main');
+  const txt = await page.locator('main').innerText();
+  const can = await page.evaluate(() => memberOf(byId('rooms', 'ar1')));
+  chk(txt.includes('Shared with this space by reference') && txt.includes('Survey forms were too long') && !txt.includes('draft only') && !can, 'destination member sees approved metadata and the failure summary; the Harvest and its evidence stay in the room');
+}
+
+// JF-48 (CAP-07 / CAP-20): an assignment is an offer, not consent. Assigned → Accepted → In progress → Completed;
+// alternative Declined → Reassigned / Cancelled. Self-assignment only where the project lead enables it, and it records
+// explicit acceptance. Neither an admin nor AI moves a task to In progress for an unwilling assignee.
+// Example: a mentor declines a task; the Lead sees a reassign action.
+async function taskAcceptanceSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-48: ' + m);
+  const task = (id) => page.evaluate((i) => JSON.parse(JSON.stringify(byId('rooms', 'ar1').tasks.find((t) => t.id === i || t.t === i) || null)), id);
+  await demoLogin(page, 'p2'); // fresh demo data
+  await page.evaluate(() => {
+    byId('rooms', 'ar1').members.push({ pid: 'p3', role: 'Mentor', status: 'Active' }); // a mentor on the team
+    save();
+  });
+  await signInAs(page, 'p10'); // project owner of ar1
+
+  // Assigned: the lead cannot start a task the assignee has not accepted (tk3, Leah Park, awaiting acceptance).
+  let r = await page.evaluate(() => {
+    const x = byId('rooms', 'ar1');
+    const k = x.tasks.find((t) => t.id === 'tk3');
+    A.taskMove({ r: 'ar1', id: 'tk3', v: 'In progress' });
+    return { g: G.taskMove({ r: 'ar1', id: 'tk3', v: 'In progress' }), st: k.status, targets: taskTargets(x, k) };
+  });
+  chk(r.g !== true && r.st === 'To do' && !r.targets.length, 'a task awaiting acceptance cannot be moved to In progress by the lead');
+
+  // Created from the In progress column for someone else: held in To do until they accept.
+  await page.evaluate(() => F.ri({ r: 'ar1', k: 'tasks', st: 'In progress', t: 'Mentor review of survey method', owner: 'p3', due: '2099-01-01', prio: 'Medium', req: 'yes' }));
+  let k = await task('Mentor review of survey method');
+  chk(k && k.status === 'To do' && k.acc === 'Pending', 'a task created in In progress for another person waits in To do as Assigned');
+
+  // Lead self-assignment always allowed, but only with explicit acceptance.
+  await page.evaluate(() => F.ri({ r: 'ar1', k: 'tasks', t: 'Lead own task', owner: 'p10', due: '2099-01-01', prio: 'Low' }));
+  const noTick = await task('Lead own task');
+  await page.evaluate(() => F.ri({ r: 'ar1', k: 'tasks', t: 'Lead own task', owner: 'p10', due: '2099-01-01', prio: 'Low', selfok: 'yes' }));
+  k = await task('Lead own task');
+  chk(!noTick && k && k.acc === 'Accepted' && k.self && k.accBy === 'p10' && k.log.some((l) => /self-assignment/.test(l.t)), 'self-assignment records explicit acceptance (refused without it)');
+
+  // An admin cannot move the unaccepted task either.
+  await signInAs(page, 'p7');
+  r = await page.evaluate(() => {
+    const id = byId('rooms', 'ar1').tasks.find((t) => t.t === 'Mentor review of survey method').id;
+    return { g: G.taskMove({ r: 'ar1', id, v: 'In progress' }), acc: G.taskAccept({ r: 'ar1', id, v: 'Accepted' }) };
+  });
+  chk(r.g !== true && r.acc !== true, 'an Organization Admin can neither start nor accept a task for the assignee');
+
+  // The mentor declines: a reason is required and the decline is recorded.
+  await signInAs(page, 'p3');
+  const mid = (await task('Mentor review of survey method')).id;
+  await page.evaluate((id) => F.tkd({ r: 'ar1', id, why: '' }), mid);
+  const blank = await task(mid);
+  await page.evaluate((id) => F.tkd({ r: 'ar1', id, why: 'No capacity before the due date' }), mid);
+  k = await task(mid);
+  r = await page.evaluate((id) => G.taskMove({ r: 'ar1', id, v: 'In progress' }), mid);
+  chk(blank.acc === 'Pending' && k.acc === 'Declined by assignee' && k.accNote === 'No capacity before the due date' && k.log.some((l) => /^Declined by the assignee/.test(l.t)) && r !== true, 'mentor declines with a recorded reason; the task cannot be started');
+
+  // The Lead sees Reassign and Cancel on the declined task, and reassigns it; the new assignee must accept.
+  await signInAs(page, 'p10');
+  await page.evaluate(() => go('room', { id: 'ar1', tab: 'plan' }));
+  await page.evaluate((id) => A.taskView({ r: 'ar1', id }), mid);
+  const btns = await page.evaluate(() => [...document.querySelectorAll('.modal [data-a]')].map((b) => b.dataset.a));
+  chk(btns.includes('taskReassignDlg') && btns.includes('taskCancelDlg'), 'the Lead sees Reassign and Cancel on the declined task');
+  await page.evaluate((id) => F.tkra({ r: 'ar1', id, owner: 'p1' }), mid);
+  k = await task(mid);
+  chk(k.owner === 'p1' && k.acc === 'Pending' && !k.accNote && k.log.some((l) => /after they declined/.test(l.t)), 'reassignment is recorded and the new assignee must accept again');
+  await signInAs(page, 'p1');
+  await page.evaluate((id) => {
+    A.taskAccept({ r: 'ar1', id, v: 'Accepted' });
+    A.taskMove({ r: 'ar1', id, v: 'In progress' });
+  }, mid);
+  k = await task(mid);
+  chk(k.acc === 'Accepted' && k.accBy === 'p1' && k.status === 'In progress', 'after acceptance the assignee starts the work');
+
+  // Self-assignment is off by default for members; the lead enables it; the member must then accept explicitly.
+  r = await page.evaluate(() => {
+    const n = byId('rooms', 'ar1').tasks.length;
+    F.ri({ r: 'ar1', k: 'tasks', t: 'Member self task', owner: 'p1', due: '2099-01-01', prio: 'Low', selfok: 'yes' });
+    return { added: byId('rooms', 'ar1').tasks.length - n, toggle: G.taskSelfAssign({ r: 'ar1', v: 'on' }) };
+  });
+  chk(r.added === 0 && r.toggle !== true, 'members cannot self-assign while it is off, nor turn it on');
+  await signInAs(page, 'p10');
+  await page.evaluate(() => A.taskSelfAssign({ r: 'ar1', v: 'on' }));
+  await signInAs(page, 'p1');
+  await page.evaluate(() => F.ri({ r: 'ar1', k: 'tasks', t: 'Member self task', owner: 'p1', due: '2099-01-01', prio: 'Low' }));
+  const noTick2 = await task('Member self task');
+  await page.evaluate(() => F.ri({ r: 'ar1', k: 'tasks', t: 'Member self task', owner: 'p1', due: '2099-01-01', prio: 'Low', selfok: 'yes' }));
+  k = await task('Member self task');
+  chk(!noTick2 && k && k.status === 'Proposed' && k.acc === 'Accepted' && k.self, 'with self-assignment enabled, a member self-assigns with explicit acceptance');
+
+  // Cancel: a second declined task is cancelled by the Lead and leaves the board.
+  await signInAs(page, 'p10');
+  await page.evaluate(() => F.ri({ r: 'ar1', k: 'tasks', t: 'Optional site photos', owner: 'p3', due: '2099-01-01', prio: 'Low' }));
+  const cid = (await task('Optional site photos')).id;
+  const early = await page.evaluate((id) => G.taskCancelDlg({ r: 'ar1', id }), cid);
+  await signInAs(page, 'p3');
+  await page.evaluate((id) => F.tkd({ r: 'ar1', id, why: 'Not my area' }), cid);
+  await signInAs(page, 'p10');
+  await page.evaluate((id) => F.tkc({ r: 'ar1', id, why: 'Not needed this cycle' }), cid);
+  k = await task(cid);
+  await page.evaluate(() => go('room', { id: 'ar1', tab: 'plan' }));
+  const onBoard = await page.locator(`.kb-card[data-id="${cid}"]`).count();
+  chk(early !== true && k.status === 'Cancelled' && k.cancelNote && !onBoard, 'Lead cancels only after a decline; the cancelled task leaves the board with its history kept');
+}
+
+// JF-54 (CAP-14 / CAP-15, retains and extends BF-23): a file posted in a conversation is a message attachment only.
+// A deliberate Promote asks for title, owner, purpose, source, rights-to-share, classification, target object and
+// audience; captures provenance; defaults to Not Cleared and goes to review. Example: a private Rope note may not be
+// promoted into an Action Workspace without its rights/consent checks.
+async function chatPromoteSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-54: ' + m);
+  const base = { title: 'Survey plan v1', owner: 'p1', purpose: 'Project evidence', type: 'C · Action and deliverable', claim: 'Survey plan drafted', source: 'Chat attachment', conf: 'Programme', aud: 'Funder-safe' };
+  await demoLogin(page, 'p2'); // fresh demo data
+  await signInAs(page, 'p1');
+
+  // Posting a file creates no evidence and no record.
+  const r = await page.evaluate(() => {
+    const ev = S.evidence.length, rc = S.records.length;
+    UI.chat.open = { id: 'ci1', k: 'circles' };
+    go('messages');
+    return { ev, rc };
+  });
+  await page.evaluate(() => {
+    const o = byId('circles', 'ci1');
+    o.chat.push({ id: 'mSmk', by: 'p1', at: now(), t: 'New file', att: { n: 'heat-photos.zip', mb: 2 } });
+    save();
+    render();
+  });
+  let s = await page.evaluate(() => ({ ev: S.evidence.length, rc: S.records.length, txt: document.querySelector('#msg-mSmk')?.innerText || '', btn: !!document.querySelector('#msg-mSmk [data-a="msgPromote"]') }));
+  chk(s.ev === r.ev && s.rc === r.rc && /Message attachment only/.test(s.txt) && s.btn, 'a posted file is a message attachment only, with a deliberate Promote action');
+
+  // The form asks for every field; missing rights confirmation is refused.
+  await page.click('#msg-mSmk [data-a="msgPromote"]');
+  await page.waitForSelector('form[data-f="prm"]');
+  const form = await page.locator('form[data-f="prm"]').innerText();
+  chk(['Provenance', 'Title', 'Owner', 'Purpose', 'Source', 'Related object', 'Classification', 'Intended audience', 'Release state', 'Not cleared', 'right to share'].every((x) => form.includes(x)), 'Promote asks for title, owner, purpose, source, classification, target, audience and rights; shows provenance and Not cleared');
+  s = await page.evaluate((b) => {
+    const n = S.evidence.length;
+    F.prm({ c: 'ci1', k: 'circles', id: 'm102', target: 'ci1', ...b });
+    return S.evidence.length - n;
+  }, base);
+  chk(s === 0, 'promotion without confirming the right to share is refused');
+
+  // Promoted: Submitted for review, Not cleared, provenance and rights recorded; the message keeps its attachment.
+  s = await page.evaluate((b) => {
+    F.prm({ c: 'ci1', k: 'circles', id: 'm102', target: 'ci1', rights: 'yes', ...b });
+    const m = byId('circles', 'ci1').chat.find((x) => x.id === 'm102');
+    const e = m.prom && byId('evidence', m.prom.ev);
+    return { e: e && JSON.parse(JSON.stringify(e)), att: !!m.att, again: G.msgPromote({ c: 'ci1', k: 'circles', id: 'm102' }) };
+  }, base);
+  const e = s.e;
+  chk(e && e.review === 'Submitted' && e.level === 'E0' && e.release === 'Not cleared' && !e.cleared.length && e.intendedAud === 'Funder-safe' && e.conf === 'Programme' && e.linked[0] === 'ci1' && e.owner === 'p1', 'promoted file is evidence in review, Not cleared, with classification, target and intended audience');
+  chk(e && e.prov && e.prov.author === 'p1' && e.prov.msg === 'm102' && e.prov.space === 'ci1' && e.prov.by === 'p1' && e.rights && e.rights.by === 'p1' && s.att && s.again !== true, 'provenance and rights confirmation are recorded; the attachment stays in chat; it cannot be promoted twice');
+
+  // A private Rope Team file (rt1, posted by Mary) cannot leave the Rope Team without the author and consent checks.
+  await signInAs(page, 'p9'); // Rope Team member, not the author
+  s = await page.evaluate((b) => {
+    const n = S.evidence.length;
+    F.prm({ c: 'rt1', k: 'ropes', id: 'm202', target: 'ci1', rights: 'yes', consent: 'yes', ...b, owner: 'p9' });
+    return { added: S.evidence.length - n, err: (UI.err.prm || {}).target || '' };
+  }, base);
+  chk(s.added === 0 && /Only the person who posted/.test(s.err), 'a Rope member cannot move someone else’s private Rope file into another space');
+  await signInAs(page, 'p1'); // the author
+  s = await page.evaluate((b) => {
+    const n = S.evidence.length;
+    F.prm({ c: 'rt1', k: 'ropes', id: 'm202', target: 'ar1', rights: 'yes', ...b, conf: 'Restricted' });
+    const noConsent = S.evidence.length - n;
+    F.prm({ c: 'rt1', k: 'ropes', id: 'm202', target: 'ar1', rights: 'yes', consent: 'yes', ...b, conf: 'Restricted' });
+    const m = byId('ropes', 'rt1').chat.find((x) => x.id === 'm202');
+    const e = m.prom && byId('evidence', m.prom.ev);
+    return { noConsent, e: e && { linked: e.linked, consent: e.rights.consent, rel: e.release, review: e.review } };
+  }, base);
+  chk(s.noConsent === 0 && s.e && s.e.linked[0] === 'ar1' && s.e.consent && s.e.rel === 'Not cleared' && s.e.review === 'Submitted', 'the author moves a private Rope file into an Action Workspace only with consent confirmed; it stays Not cleared and in review');
+
+  // A mentor (no evidence submission) is not offered Promote.
+  await signInAs(page, 'p3');
+  s = await page.evaluate(() => G.msgPromote({ c: 'ci1', k: 'circles', id: 'm109' }));
+  chk(s !== true, 'people who cannot submit evidence cannot promote');
+}
+
+// JF-55 (CAP-08, retains BF-04): five independent evidence dimensions — review outcome, Evidence Support Level,
+// confidentiality, lifecycle/version and release — shown separately in the UI, the API record and exports, with
+// invalid-combination tests. Restricted / Withdrawn are not review outcomes; Approved is not releasable by itself;
+// the support level is never a person, team or project score.
+async function evidenceDimsSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-55: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data; Facilitator with the Reviewer bundle
+
+  // Every seeded record is valid, and the API record carries five separate fields.
+  let r = await page.evaluate(() => ({
+    bad: S.evidence.map((e) => [e.id, evDimProblems(e)]).filter(([, p]) => p.length),
+    keys: Object.keys(evDimsOut(byId('evidence', 'ev1'))),
+  }));
+  chk(!r.bad.length && ['review_outcome', 'support_level', 'confidentiality', 'lifecycle', 'version', 'release'].every((k) => r.keys.includes(k)) && r.keys.length === 6, 'seeded evidence is valid; the API record has review, support, confidentiality, lifecycle + version and release as separate fields' + (r.bad.length ? ' — ' + JSON.stringify(r.bad) : ''));
+
+  // Invalid combinations are detected.
+  r = await page.evaluate(() => {
+    const base = JSON.parse(JSON.stringify(byId('evidence', 'ev1')));
+    const t = (ch) => evDimProblems({ ...base, ...ch }).join(' | ');
+    return {
+      restricted: t({ review: 'Restricted' }),
+      withdrawn: t({ review: 'Withdrawn' }),
+      confAsReview: t({ conf: 'Approved' }),
+      lifeAsReview: t({ lifecycle: 'Approved' }),
+      level: t({ level: 'E5' }),
+      ver: t({ ver: 0 }),
+      rel: t({ cleared: [], release: 'Cleared: Funder report' }),
+      aud: t({ cleared: [{ aud: 'Everyone', at: today(), conf: 'Programme' }], release: 'Cleared: Everyone' }),
+      score: t({ score: 87 }),
+    };
+  });
+  chk(/confidentiality setting/.test(r.restricted) && /lifecycle state/.test(r.withdrawn) && /is a review outcome/.test(r.confAsReview) && /is a review outcome/.test(r.lifeAsReview) && /E0–E4/.test(r.level) && /version/.test(r.ver) && /does not match/.test(r.rel) && /unknown/.test(r.aud) && /not a person, team or project score/.test(r.score), 'invalid combinations are rejected: Restricted/Withdrawn as review, review values in other dimensions, bad level, version, release mismatch, unknown audience, a score');
+
+  // Write paths refuse values from the wrong dimension and leave the record unchanged.
+  r = await page.evaluate(() => {
+    const e = byId('evidence', 'ev2');
+    const before = JSON.stringify(evDimsOut(e));
+    evApplyReview(e, 'Restricted', 'E2', 'x', '');
+    evApplyReview(e, 'Withdrawn', 'E2', 'x', '');
+    evApplyReview(e, 'In review', 'E9', 'x', '');
+    F.evcf({ id: 'ev2', conf: 'Approved', why: 'x' });
+    return before === JSON.stringify(evDimsOut(e));
+  });
+  chk(r, 'review, support level and confidentiality writes refuse values from another dimension');
+
+  // Each dimension changes on its own: confidentiality, lifecycle, review.
+  r = await page.evaluate(() => {
+    const e = byId('evidence', 'ev5'); // Approved, owner Mary
+    const a = evDimsOut(e);
+    evSetConf(e, 'Restricted', 'smoke');
+    const b = evDimsOut(e);
+    return { reviewSame: a.review_outcome === b.review_outcome && a.support_level === b.support_level && a.lifecycle === b.lifecycle && a.release.state === b.release.state, conf: b.confidentiality };
+  });
+  chk(r.reviewSame && r.conf === 'Restricted', '“Restricted” changes visibility only: review, support, lifecycle and release are unchanged');
+
+  // Approved is not releasable on its own.
+  r = await page.evaluate(() => {
+    const ap = S.evidence.filter((e) => e.review === 'Approved' && e.lifecycle === 'Active' && !(e.cleared || []).length);
+    return { n: ap.length, released: ap.filter((e) => evReleasedTo('Funder-safe').includes(e) || evReleasedTo('Public').includes(e)).length };
+  });
+  chk(r.n > 0 && r.released === 0, 'approved evidence without a clearance is not released to any audience');
+
+  // The UI shows the five fields separately on the record and in the list.
+  await page.evaluate(() => go('evidence', { id: 'ev1' }));
+  await page.waitForSelector('.ev-dims');
+  const tiles = await page.locator('.ev-dims .lbl').allTextContents();
+  const dimTxt = await page.locator('.ev-dims').innerText();
+  chk(['Review status', 'Evidence Support', 'Confidentiality', 'Lifecycle / version', 'Release'].every((x) => tiles.includes(x)) && /not a score of a person or project/.test(dimTxt) && /v\d/.test(dimTxt), 'the record shows five labelled tiles, the version, and that support is not a person/project score');
+  await signInAs(page, 'p1'); // owner of three items
+  await page.evaluate(() => go('evidence'));
+  await page.waitForSelector('main');
+  const list = await page.locator('main').innerText();
+  const rows = await page.evaluate(() => S.evidence.filter((e) => e.owner === 'p1').length);
+  const n = (re) => (list.match(re) || []).length;
+  chk(rows > 0 && [/Review\s+(Submitted|In review|Needs Revision|Approved|Rejected|Insufficient)/g, /Support\s+E[0-4]/g, /Confidentiality\s+(Programme|Restricted|Confidential)/g, /Lifecycle\s+(Active|Superseded|Withdrawn|Archived) · v\d/g, /Release\s+(Not cleared|Cleared)/g].every((re) => n(re) >= rows), 'the evidence list shows all five dimensions on each row');
+
+  // The owner's edit makes a new version; withdrawing changes lifecycle only.
+  r = await page.evaluate(() => {
+    const e = byId('evidence', 'ev2');
+    const v = evVer(e);
+    const rev = e.review;
+    F.eve({ id: 'ev2', title: e.title + ' (revised)', type: e.type, claim: e.claim, source: e.source, conf: e.conf });
+    const v2 = evVer(e);
+    A.evWithdraw({ id: 'ev2' });
+    return { v, v2, life: e.lifecycle, rev: e.review === rev };
+  });
+  chk(r.v2 === r.v + 1 && r.life === 'Withdrawn' && r.rev, 'an owner edit creates a new version; withdrawing changes lifecycle only, not the review outcome');
+
+  // Export carries the five fields separately, and no score anywhere.
+  r = await page.evaluate(() => {
+    const B0 = window.Blob;
+    let out = null;
+    window.Blob = function (parts, o) {
+      out = parts[0];
+      return new B0(parts, o);
+    };
+    try {
+      A.exportMine();
+    } finally {
+      window.Blob = B0;
+    }
+    const d = JSON.parse(out);
+    const scoreKeys = [...S.projects, ...S.people].flatMap((o) => Object.keys(o).filter((k) => /score/i.test(k)));
+    return { ev: d.evidence[0], n: d.evidence.length, scoreKeys };
+  });
+  chk(r.n > 0 && r.ev && ['review_outcome', 'support_level', 'confidentiality', 'lifecycle', 'version', 'release'].every((k) => k in r.ev) && !r.scoreKeys.length, 'personal export carries the five dimensions separately; no person or project carries a score');
+}
+
+// JF-58 (CAP-02 / CAP-08 / CAP-11): Internal, Named audience, Funder-safe and Public are separate release grants tied
+// to the exact evidence, version and purpose. A new audience or purpose is a separate request. Identifiable testimony
+// needs the identified person's approval. An audience or version change reopens the check; nothing old is relabelled Public.
+async function releaseGateSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-58: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data
+
+  // Four separate states; old grants carried over by name and version, never relabelled Public.
+  let r = await page.evaluate(() => {
+    const e = byId('evidence', 'ev1');
+    const legacy = { ...JSON.parse(JSON.stringify(e)), id: 'evLegacy', cleared: [{ aud: 'Public showcase', at: '2026-01-01', by: 'p7', conf: 'Programme' }, { aud: 'Funder report', at: '2026-01-01', by: 'p7', conf: 'Programme' }], history: [] };
+    S.evidence.push(legacy);
+    evMigrate();
+    const L = byId('evidence', 'evLegacy');
+    // ev4 was seeded with the old "Funder report" and "Organisation report" clearances
+    const out = { aud: REL_AUD, ev1: byId('evidence', 'ev4').cleared.map((c) => c.aud + '|' + c.ver + '|' + !!c.purpose), legacy: L.cleared.map((c) => c.aud), note: L.history.some((x) => /not relabelled Public/.test(x.t)) };
+    S.evidence = S.evidence.filter((x) => x.id !== 'evLegacy');
+    save();
+    return out;
+  });
+  chk(JSON.stringify(r.aud) === JSON.stringify(['Internal', 'Named audience', 'Funder-safe', 'Public']) && r.ev1.includes('Funder-safe|1|true') && r.ev1.includes('Internal|1|true') && JSON.stringify(r.legacy) === '["Funder-safe"]' && r.note, 'four separate release states; old grants keep their version and get a purpose; an old public clearance is not relabelled Public');
+
+  // The owner (Mary) asks for releases of ev1: each audience, named recipient or purpose is its own request.
+  await signInAs(page, 'p1');
+  r = await page.evaluate(() => {
+    A.consentChange({ k: 'public', v: 'Granted' });
+    const n = () => S.releases.length;
+    const n0 = n();
+    const dup = 0;
+    F.rel({ id: 'ev1', aud: 'Internal', purpose: 'Board briefing', ident: 'no', ok: 'yes' });
+    F.rel({ id: 'ev1', aud: 'Internal', purpose: 'Board briefing', ident: 'no', ok: 'yes' }); // same again: refused
+    const afterTwo = n() - n0;
+    F.rel({ id: 'ev1', aud: 'Named audience', purpose: 'Residents’ meeting', ident: 'no', ok: 'yes' }); // no name: refused
+    const noName = n() - n0;
+    F.rel({ id: 'ev1', aud: 'Named audience', named: 'Ward 7 residents’ association', purpose: 'Residents’ meeting', ident: 'no', ok: 'yes' });
+    const xs = S.releases.filter((x) => x.ev === 'ev1' && x.purpose && x.status === RR_REV);
+    return { dup, afterTwo, noName, n: n() - n0, reqs: xs.map((x) => [x.aud, x.named || '', x.purpose, x.ver]) };
+  });
+  chk(r.dup === 0 && r.afterTwo === 1 && r.noName === 1 && r.n === 2 && r.reqs.some((x) => x[0] === 'Named audience' && x[1] && x[3] === 1), 'each new audience, named recipient or purpose is a separate request linked to the version; duplicates and an unnamed Named audience are refused');
+
+  // Disclosure review grants exactly that audience; Internal approval is not a Funder-safe or Public grant.
+  await signInAs(page, 'p7');
+  r = await page.evaluate(() => {
+    const ids = S.releases.filter((x) => x.ev === 'ev1' && x.status === RR_REV).map((x) => x.id);
+    ids.forEach((id) => A.relDecide({ id, v: 'Released', cover: 'Programme' }));
+    const e = byId('evidence', 'ev1');
+    return { named: !!evClear(e, 'Named audience', 'Ward 7 residents’ association'), otherName: !!evClear(e, 'Named audience', 'Someone else'), board: e.cleared.some((c) => c.aud === 'Internal' && c.purpose === 'Board briefing' && c.ver === 1), pub: !!evClear(e, 'Public') };
+  });
+  chk(r.named && !r.otherName && r.board && !r.pub, 'disclosure review grants exactly the requested audience, recipient, purpose and version; no Public grant follows');
+  r = await page.evaluate(() => {
+    const e = { ...JSON.parse(JSON.stringify(byId('evidence', 'ev1'))), cleared: [{ aud: 'Internal', at: today(), by: 'p7', conf: 'Programme', ver: 1, purpose: 'x' }] };
+    return { internal: !!evClear(e, 'Internal'), funder: !!evClear(e, 'Funder-safe'), pub: !!evClear(e, 'Public') };
+  });
+  chk(r.internal && !r.funder && !r.pub, 'an Internal grant does not allow Funder-safe or Public use');
+
+  // A new version reopens the check: grants stop applying and an old request cannot be released.
+  r = await page.evaluate(() => {
+    const e = byId('evidence', 'ev1');
+    const x = { id: 'rrSmk', ev: 'ev1', requester: 'p1', aud: 'Funder-safe', purpose: 'Q4 report', ver: 1, holders: [], status: RR_REV, at: today() };
+    S.releases.push(x);
+    e.ver = 2;
+    const off = !evClear(e, 'Internal') && !evReleasedTo('Internal').includes(e);
+    A.relDecide({ id: 'rrSmk', v: 'Released', cover: 'Programme' });
+    const res = { off, stillOpen: x.status === RR_REV, noGrant: !e.cleared.some((c) => c.purpose === 'Q4 report') };
+    e.ver = 1;
+    save();
+    return res;
+  });
+  chk(r.off && r.stillOpen && r.noGrant, 'a new version takes existing grants out of effect and an old request cannot release it');
+
+  // Identifiable testimony (ev5) needs the identified person's approval before disclosure review.
+  await signInAs(page, 'p1');
+  r = await page.evaluate(() => {
+    const n0 = S.releases.length;
+    F.rel({ id: 'ev5', aud: 'Internal', purpose: 'Programme learning review', ok: 'yes' }); // nobody named: refused
+    const refused = S.releases.length === n0;
+    F.rel({ id: 'ev5', aud: 'Internal', purpose: 'Programme learning review', holders: ['p9'], ok: 'yes' });
+    F.rel({ id: 'ev5', aud: 'Funder-safe', purpose: 'Funder story', holders: ['p9'], extName: 'Mrs K. Adams', extHow: 'Signed consent form, 3 Oct', ok: 'yes' });
+    const xs = S.releases.filter((x) => x.ev === 'ev5' && x.status === RR_HOLD);
+    return { refused, n: xs.length, ext: xs.some((x) => x.ext && x.ext.how) };
+  });
+  chk(r.refused && r.n === 2 && r.ext, 'testimony always identifies someone: a release needs the people it identifies (or a recorded outside rights-holder)');
+  await signInAs(page, 'p7');
+  r = await page.evaluate(() => {
+    const x = S.releases.find((y) => y.ev === 'ev5' && y.aud === 'Internal' && y.status === RR_HOLD);
+    A.relDecide({ id: x.id, v: 'Released', cover: 'Restricted' });
+    return !byId('evidence', 'ev5').cleared.some((c) => c.rr === x.id);
+  });
+  chk(r, 'the Organization Admin cannot release before the identified person approves');
+  await signInAs(page, 'p9');
+  r = await page.evaluate(() => {
+    const e = byId('evidence', 'ev5');
+    const [a, b] = ['Internal', 'Funder-safe'].map((aud) => S.releases.find((y) => y.ev === 'ev5' && y.aud === aud && y.status === RR_HOLD));
+    const see = evVisible(e);
+    A.relHolder({ id: a.id, v: 'Approved' });
+    A.relHolder({ id: b.id, v: 'Declined' });
+    return { see, a: a.status, b: b.status, again: G.relHolder({ id: a.id, v: 'Approved' }) };
+  });
+  chk(r.see && r.a === 'Owner authorised — disclosure review' && r.b === 'Declined by rights-holder' && r.again !== true, 'the identified person sees the request and approves or declines it; a decline stops that release');
+  await signInAs(page, 'p7');
+  r = await page.evaluate(() => {
+    const x = S.releases.find((y) => y.ev === 'ev5' && y.aud === 'Internal' && y.status === RR_REV);
+    A.relDecide({ id: x.id, v: 'Released', cover: 'Restricted' });
+    const e = byId('evidence', 'ev5');
+    return { internal: e.cleared.some((c) => c.aud === 'Internal' && c.rr === x.id), funder: e.cleared.some((c) => c.aud === 'Funder-safe') };
+  });
+  chk(r.internal && !r.funder, 'after approval the Internal grant is released; the declined Funder-safe release is not');
+}
+
+// JF-91 (CAP-08 / CAP-09 / CAP-20): correcting or withdrawing an evidence item or a Learning Harvest creates a linked
+// Correction/Supersession record (source version, affected claims, releases, exports, retrieval indexes), marks the
+// derivatives corrected / superseded / review-required, notifies their owners, stops reuse and keeps all history.
+// Example: a corrected pilot finding must not reappear unchanged in a new Match Brief.
+async function correctionSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-91: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data
+  // A released pilot Harvest about Mary, referenced from a Circle, cleared for funders.
+  await signInAs(page, 'p10');
+  await page.evaluate(() => {
+    const hv = { id: 'hvPilot', subject: 'p1', by: 'p10', scope: 'ar1', scopeName: 'Bus-stop shade pilot', state: 'Released', ai: false, at: today(), ver: 1, versions: [], contrib: [], dissent: [], cleared: [{ aud: 'Funder report', at: today(), by: 'p7' }], sections: { skillsDem: 'Shade auditing', interests: 'Bus-stop cooling', what: 'Pilot found 12 of 12 stops lacked shade' } };
+    S.harvests.push(hv);
+    S.links = S.links || [];
+    S.links.push({ id: 'lkPilot', source_id: 'ar1', source_type: 'rooms', target_id: 'ci1', target_type: 'circles', link_type: 'related-to', purpose: 'Share the pilot finding', created_by: 'p10', created_at: today(), vis: 'dest', refs: [{ kind: 'harvest', id: 'hvPilot', from: 'ar1', cycle: 1, by: 'p10', at: '2026-01-01', decision: 'x' }] });
+    save();
+  });
+  await signInAs(page, 'p1');
+  let r = await page.evaluate(() => {
+    const list = evoGenerate(byId('harvests', 'hvPilot'));
+    const sk = list.find((s) => s.field === 'Skills');
+    UI.form.evoe = {};
+    F.evoe({ id: sk.id, value: 'Shade auditing', aud: 'Authorised discovery' });
+    const claim = S.claims.find((c) => c.from === sk.id);
+    const pend = list.find((s) => s.status === 'Pending');
+    const mb = makeBrief('p1', 'p9', byId('cards', 'oc1'), 'smoke');
+    return { claim: claim && claim.state, pend: pend && pend.id, before: mb.fit.Capability };
+  });
+  chk(r.claim === 'Current' && /Shade auditing/.test(r.before), 'before correction: the pilot finding is a Current claim and appears in a Match Brief');
+  const pendId = r.pend;
+
+  // The Harvest's creator corrects it: a linked Correction/Supersession record marks every derivative.
+  await signInAs(page, 'p10');
+  const auditN = await page.evaluate(() => S.audit.length);
+  r = await page.evaluate(() => {
+    F.hvcr({ id: 'hvPilot', v: 'correct', why: 'The second survey found 7 of 12 stops lacked shade, not 12' });
+    const hv = byId('harvests', 'hvPilot');
+    const c = corrFor('harvest', 'hvPilot')[0];
+    return { c: c && JSON.parse(JSON.stringify(c)), state: hv.state, ver: hv.ver, kept: hv.versions.some((v) => v.ver === 1 && /Superseded/.test(v.state)), grant: hv.cleared[0].corrState, ref: S.links.find((l) => l.id === 'lkPilot').refs[0].corr, funder: hvReleasedTo('Funder report').some((x) => x.id === 'hvPilot') };
+  });
+  const c = r.c;
+  chk(c && c.action === 'Correction' && c.fromVer === 1 && c.toVer === 2 && c.affected.claims.length === 1 && c.affected.suggestions.length >= 1 && c.affected.releases.length === 1 && c.affected.links.length === 1 && /None in this prototype/.test(c.indexes), 'the Correction record names source version 1 → 2 and the affected claim, suggestions, release, space link and retrieval indexes');
+  chk(r.state === 'Review' && r.ver === 2 && r.kept && /Superseded/.test(r.grant) && r.ref === c.id && !r.funder, 'the corrected Harvest is back in Review as v2; v1 is kept as Superseded; its release grant and link reference are marked and it leaves funder reports');
+  chk(c && c.notified.includes('p1'), 'the owner of the affected claim is notified');
+
+  // Stop reuse: the claim is Review required, the corrected finding is not in a new Match Brief, pending suggestions cannot be accepted.
+  await signInAs(page, 'p1');
+  r = await page.evaluate((pid) => {
+    const cl = S.claims.find((x) => x.corr && x.pid === 'p1');
+    const mb = makeBrief('p1', 'p9', byId('cards', 'oc1'), 'smoke');
+    const before = S.claims.length;
+    const g = G.evoDecide({ id: pid, v: 'Accepted' });
+    A.evoDecide({ id: pid, v: 'Accepted' });
+    return { st: cl.state, cap: mb.fit.Capability, g, added: S.claims.length - before, notif: S.notifs.some((n) => n.pid === 'p1' && /corrected/.test(n.t)) };
+  }, pendId);
+  chk(r.st === 'Review required' && !/Shade auditing/.test(r.cap) && r.g !== true && r.added === 0 && r.notif, 'the corrected pilot finding does not reappear in a new Match Brief; the claim is Review required and a withdrawn suggestion cannot be accepted');
+  await page.evaluate(() => go('profile', { tab: 'claims' }));
+  await page.waitForSelector('main');
+  const prof = await page.locator('main').innerText();
+  chk(/Review required/.test(prof) && /second survey/.test(prof), 'the profile shows the claim as Review required with the reason');
+
+  // Evidence correction: past export and open release request are marked; the old version is Superseded.
+  r = await page.evaluate(() => {
+    const e = byId('evidence', 'ev1');
+    const cd = candNew({ pid: 'p1', ev: 'ev1', field: 'Capability', value: 'Heat surveys of 40 streets', status: 'Accepted' });
+    S.candidates.push(cd);
+    S.claims.push({ id: 'clEv1', pid: 'p1', field: 'Capability', value: 'Heat surveys of 40 streets', prov: 'Evidence-linked', vis: 'Authorised discovery', state: 'Current', ver: 1, at: now(), from: cd.id });
+    A.exportMine();
+    F.rel({ id: 'ev1', aud: 'Internal', purpose: 'Board briefing', ident: 'no', ok: 'yes' });
+    F.evcr({ id: 'ev1', why: 'The survey covered 25 streets, not 40', title: e.title, type: e.type, claim: 'Completed baseline heat survey of 25 streets', source: e.source });
+    const c = corrFor('evidence', 'ev1')[0];
+    const xp = S.exports.filter((x) => x.by === 'p1').slice(-1)[0];
+    return { c: c && { claims: c.affected.claims.length, exports: c.affected.exports.length, reqs: c.affected.requests.length, from: c.fromVer, to: c.toVer }, ver: evVer(e), review: e.review, old: (e.versions || []).some((v) => v.ver === 1 && v.state === 'Superseded' && /40/.test(v.claim)), xp: xp.state, claim: byId('claims', 'clEv1').state, req: S.releases.find((x) => x.ev === 'ev1' && x.purpose === 'Board briefing').status };
+  });
+  chk(r.c && r.c.from === 1 && r.c.to === 2 && r.c.claims === 1 && r.c.exports >= 1 && r.c.reqs >= 1 && r.ver === 2 && r.review === 'Submitted' && r.old, 'correcting evidence makes v2 for review, keeps v1 as Superseded and records the affected claim, export and release request');
+  chk(r.xp === 'Review required' && r.claim === 'Review required' && /Stopped/.test(r.req), 'the past export, the claim and the open release request are marked; reuse stops');
+  await page.evaluate(() => go('privacy', { tab: 'data' }));
+  await page.waitForSelector('main');
+  const priv = await page.locator('main').innerText();
+  chk(/Your past exports/.test(priv) && /Review required/.test(priv), 'My records shows the past export as Review required');
+
+  // Withdrawal also creates a record; only the owner corrects; nothing in the audit trail is removed.
+  r = await page.evaluate((n) => {
+    S.claims.push({ id: 'clEv5', pid: 'p1', field: 'Capability', value: 'Resident diaries', prov: 'Evidence-linked', vis: 'Only me', state: 'Current', ver: 1, at: now(), ev: 'ev5' });
+    A.evWithdraw({ id: 'ev5' });
+    const w = corrFor('evidence', 'ev5')[0];
+    return { w: w && w.action, claim: byId('claims', 'clEv5').state, life: byId('evidence', 'ev5').lifecycle, audit: S.audit.length >= n };
+  }, auditN);
+  chk(r.w === 'Withdrawal' && r.claim === 'Review required' && r.life === 'Withdrawn' && r.audit, 'withdrawing evidence creates a Withdrawal record and marks its claim; the audit trail only grows');
+  await signInAs(page, 'p2');
+  r = await page.evaluate(() => [G.evCorrect({ id: 'ev4' }), G.hvCorrect({ id: 'hvPilot', v: 'withdraw' })]);
+  chk(r.every((x) => x !== true), 'only the owner corrects evidence; only the Harvest creator or an authorised completer corrects an approved Harvest');
+}
+
+// JF-92 (CAP-09 / CAP-10 / CAP-13): reuse a learning item only if it was expressly released to the receiving
+// audience; store a LearningReference (original ID/version, limits, attribution, approved adaptation); AI may suggest,
+// a person accepts; a successor cycle or project needs an explicit decision and new memberships. Shows permissioned
+// reuse and a denied cross-tenant case.
+async function learningReuseSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-92: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data
+  await page.evaluate(() => {
+    // Ward 3 canopy (ar1, Excelsior University) released its cycle-1 learning to the organisation audience only.
+    S.harvests.push({ id: 'hvReuse', tpl: 1, scope: 'ar1', scopeName: 'Ward 3 canopy — cycle 1', by: 'p10', state: 'Released', cycle: 1, ver: 1, versions: [], at: today(), approvedBy: 'p2', ai: false, trigger: 'Cycle end', contrib: [{ by: 'p1', t: 'PRIVATE contribution: residents on Elm Rd were hostile' }], dissent: [{ by: 'p4', kind: 'Dissent', t: 'PRIVATE dissent about sampling', at: today() }], cleared: [{ aud: 'Organisation report', at: today(), by: 'p7' }], sections: { Learning: 'Photograph streets from both ends at the same hour.', 'Forward movement': 'Repeat in Ward 4.' } });
+    S.harvests.push({ id: 'hvApproved', tpl: 1, scope: 'ar1', scopeName: 'Ward 3 — approved, not released', by: 'p10', state: 'Approved', cycle: 1, ver: 1, versions: [], at: today(), contrib: [], dissent: [], cleared: [], sections: {} });
+    // a space Ana leads in another organisation (Riverside Seva Trust)
+    S.rooms.push({ id: 'arRiver', ctx: 'c2', name: 'Riverside cooling pilot', purpose: 'x', charter: 'x', lead: 'p10', origin: { type: 'Direct' }, related: [], state: 'Active', flags: [], members: [{ pid: 'p10', role: 'Project owner', status: 'Active' }], chat: [], joinReqs: [], tasks: [], milestones: [], decisions: [], risks: [], deps: [], resources: [], wins: [], changes: [], returns: [], links: [], docs: [] });
+    save();
+  });
+  await signInAs(page, 'p10');
+
+  // Same organisation: allowed (released to Organisation report). Another organisation: denied.
+  let r = await page.evaluate(() => {
+    const x = byId('harvests', 'hvReuse');
+    return { same: lrGate(x, 'ar2'), cross: lrGate(x, 'arRiver'), notRel: G.lrNew({ hv: 'hvApproved' }) };
+  });
+  chk(r.same.ok && r.same.aud === 'Organisation report' && !r.cross.ok && r.cross.cross && /another organisation/.test(r.cross.why) && r.notRel !== true, 'reuse is allowed only where the release covers the receiving audience; approved-but-unreleased learning cannot be reused');
+
+  // Denied cross-tenant case: refused, nothing stored, the refusal is audited.
+  r = await page.evaluate(() => {
+    const n = lrRefs().length;
+    F.lr({ hv: 'hvReuse', to: 'arRiver', limits: 'x', attribution: 'x', ok: 'yes' });
+    return { added: lrRefs().length - n, err: (UI.err.lr || {}).to || '', audited: S.audit.some((a) => a.a === 'Learning reuse refused' || /Learning reuse refused/.test(JSON.stringify(a))) };
+  });
+  chk(r.added === 0 && /Not allowed/.test(r.err) && r.audited, 'denied cross-tenant reuse: refused with the reason, nothing stored, refusal audited');
+
+  // Permissioned cross-tenant reuse needs a Public release and cross-organisation sharing allowed by both organisations.
+  r = await page.evaluate(() => {
+    const x = byId('harvests', 'hvReuse');
+    x.cleared.push({ aud: 'Public showcase', at: today(), by: 'p7' });
+    scopeStore().tenant.o2 = { xorg: false };
+    const blocked = lrGate(x, 'arRiver');
+    scopeStore().tenant.o2 = {};
+    const allowed = lrGate(x, 'arRiver');
+    x.cleared = x.cleared.filter((c) => c.aud !== 'Public showcase');
+    return { blocked, allowed };
+  });
+  chk(!r.blocked.ok && /cross-organisation sharing is not allowed/.test(r.blocked.why) && r.allowed.ok && r.allowed.aud === 'Public showcase', 'cross-tenant reuse is permitted only with a Public release and cross-organisation sharing allowed; otherwise denied');
+
+  // Permissioned reuse in the same organisation: a person accepts it; a LearningReference keeps ID, version, limits,
+  // attribution and adaptation, and nothing private, no members, no project.
+  r = await page.evaluate(() => {
+    const c = byId('rooms', 'ar2');
+    const before = { members: JSON.stringify(c.members), projects: S.projects.length, state: c.state, rooms: S.rooms.length };
+    const n = lrRefs().length;
+    F.lr({ hv: 'hvReuse', to: 'ar2', limits: 'Ward 3 only; summer light', attribution: 'Ward 3 canopy — cycle 1, Excelsior University', ok: '' });
+    const noTick = lrRefs().length - n;
+    F.lr({ hv: 'hvReuse', to: 'ar2', limits: 'Ward 3 only; summer light', attribution: 'Ward 3 canopy — cycle 1, Excelsior University', adaptation: 'Use the same hour, but two volunteers per street', ok: 'yes' });
+    const lr = lrRefs().find((x) => x.hv === 'hvReuse' && x.to === 'ar2');
+    const json = JSON.stringify(lr);
+    return { noTick, lr: lr && { ver: lr.ver, limits: lr.limits, attribution: lr.attribution, adaptation: lr.adaptation, adaptedBy: lr.adaptedBy, acceptedBy: lr.acceptedBy, aud: lr.aud }, priv: /PRIVATE|Photograph streets|sections|contrib|dissent/.test(json), same: JSON.stringify(c.members) === before.members && S.projects.length === before.projects && c.state === before.state && S.rooms.length === before.rooms };
+  });
+  chk(r.noTick === 0 && r.lr && r.lr.ver === 1 && r.lr.limits && r.lr.attribution && r.lr.adaptation && r.lr.adaptedBy === 'p10' && r.lr.acceptedBy === 'p10' && r.lr.aud === 'Organisation report', 'permissioned reuse: a person accepts it; the LearningReference keeps original ID/version, limits, attribution and approved adaptation');
+  chk(!r.priv && r.same, 'the reference copies no sections, contributions, dissent or private notes, and creates no project, members or new space');
+
+  // AI only suggests; nothing is reused until a person accepts. A closed space is never reopened.
+  r = await page.evaluate(() => {
+    const x = byId('harvests', 'hvReuse');
+    const n = lrRefs().length;
+    const sug = lrSuggest(x);
+    const c = byId('rooms', 'ar2');
+    const st = c.state;
+    c.state = 'Closed';
+    const closed = lrGate(x, 'ar2');
+    const still = c.state;
+    c.state = st;
+    return { created: lrRefs().length - n, sugOk: sug.every(([, o]) => lrGate(x, o.id).ok), closed, still };
+  });
+  chk(r.created === 0 && r.sugOk && !r.closed.ok && r.still === 'Closed', 'AI suggestions create nothing and only name allowed spaces; reuse never reopens a closed space');
+
+  // JF-35 link references go through the same gate.
+  r = await page.evaluate(() => {
+    const before = (S.links || []).length;
+    F.lkx({ k: 'rooms', id: 'ar1', to: 'arRiver', type: 'related-to', purpose: 'p', decision: 'd', vis: 'dest', r_hvReuse: 'yes' });
+    return (S.links || []).length - before;
+  });
+  chk(r === 0, 'sharing a Harvest by reference on a link into another organisation is refused when its release does not cover it');
+
+  // A new project from reused learning is a new Draft needing its own approval.
+  await page.evaluate(() => go('room', { id: 'ar2' }));
+  r = await page.evaluate(() => {
+    const lr = lrRefs().find((x) => x.hv === 'hvReuse' && x.to === 'ar2');
+    UI.p.lr = lr.id;
+    F.np({ type: 'Project idea', title: 'Ward 4 canopy survey', desc: 'Repeat the Ward 3 canopy survey in Ward 4 with the lessons we learned there.', country: COUNTRIES[0], go: 'save', lr: lr.id });
+    const p = S.projects.find((x) => x.title === 'Ward 4 canopy survey');
+    return { st: p && p.status, from: p && p.fromLearning === lr.id, use: (lr.uses || []).some((u) => p && u.project === p.id) };
+  });
+  chk(r.st === 'Draft' && r.from && r.use, 'starting a project from reused learning creates a Draft project that needs its own approval, and records the reference');
+
+  // Successor cycle: explicit decision and basis; members re-invited, not carried over.
+  r = await page.evaluate(() => {
+    const x = byId('rooms', 'ar1');
+    const c0 = x.cycle || 1;
+    F.rcn({ r: 'ar1', decision: '', basis: '' });
+    const refused = (x.cycle || 1) === c0;
+    F.rcn({ r: 'ar1', decision: 'Team agreed a second survey round in Ward 4', basis: 'Ward council mandate renewed to March 2027', invite: ['p1'] });
+    const st = Object.fromEntries(x.members.map((m) => [m.pid, m.status]));
+    return { refused, cycle: x.cycle, rec: (x.cycles || []).slice(-1)[0], st, p1Member: memberOf(x, 'p1') };
+  });
+  chk(r.refused && r.cycle === 2 && r.rec && r.rec.decision && r.rec.basis && r.rec.hv && r.st.p10 === 'Active' && r.st.p1 === 'Invited' && r.st.p4 === 'Cycle ended' && !r.p1Member, 'a new cycle needs a recorded decision and basis; members are invited again, not carried over');
+  await signInAs(page, 'p1');
+  r = await page.evaluate(() => {
+    A.roomInvite({ id: 'ar1', v: 'Active' });
+    return memberOf(byId('rooms', 'ar1'), 'p1');
+  });
+  chk(r, 'an invited member joins the new cycle only by accepting');
 }
 
 main().catch((e) => {

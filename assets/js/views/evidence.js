@@ -40,21 +40,69 @@ const confRank = c => Math.max(0, CONF.findIndex(x => x[0] === c));
 const confMeaning = c => (CONF.find(x => x[0] === c) || [])[1] || '';
 const LIFECYCLE = ['Active', 'Superseded', 'Withdrawn', 'Archived'];
 // Release is a separate decision per audience; these are the audiences other screens ask about.
-const REL_AUD = ['Funder report', 'Public showcase', 'Organisation report'];
-const REL_AUD_LABEL = { 'Funder report': 'Funder report (Hartwell Foundation)', 'Public showcase': 'Public programme showcase', 'Organisation report': 'Organisation report' };
-const relAudOf = s => (REL_AUD.includes(s) ? s : /funder|sponsor/i.test(s || '') ? 'Funder report' : /public/i.test(s || '') ? 'Public showcase' : /organi[sz]ation/i.test(s || '') ? 'Organisation report' : 'Funder report');
-// A clearance covers the confidentiality the record had when the Organization Admin cleared it; raising it later
-// takes the record back out of that audience.
-const evClear = (e, aud) => (e.cleared || []).find(c => c.aud === aud && confRank(e.conf) <= confRank(c.conf));
-const evRelStr = e => ((e.cleared || []).length ? 'Cleared: ' + e.cleared.map(c => c.aud).join('; ') : 'Not cleared');
-// Records that may appear in a report for `audience` ('Funder report' | 'Public showcase' | 'Organisation report'):
+// JF-58 (CAP-02 / CAP-08 / CAP-11): four separate release grants. Internal approval is not permission to share with
+// a funder or a wider audience. Each grant is tied to this exact evidence item, its version and a stated purpose; a
+// new audience, named recipient or purpose is a separate release request with its own disclosure review.
+const REL_AUD = ['Internal', 'Named audience', 'Funder-safe', 'Public'];
+const REL_AUD_LABEL = {
+  Internal: 'Internal — the organisation and programme',
+  'Named audience': 'Named audience — a person or organisation you name',
+  'Funder-safe': 'Funder-safe — funder reports (Hartwell Foundation)',
+  Public: 'Public / PHOENIX-visible — anyone on PHOENIX and the public showcase',
+};
+// Old audience names. "Public showcase" is never carried over: it needs a new Public request and check.
+const REL_OLD = { 'Organisation report': 'Internal', 'Funder report': 'Funder-safe' };
+const relAudOf = s => (REL_AUD.includes(s) ? s : REL_OLD[s] || (/public|showcase/i.test(s || '') ? 'Public' : /named/i.test(s || '') ? 'Named audience' : /organi[sz]ation|internal/i.test(s || '') ? 'Internal' : 'Funder-safe'));
+const relOutside = a => a !== 'Internal'; // needs the owner's public/funder sharing permission
+const relGrantName = c => c.aud + (c.named ? ' (' + c.named + ')' : '');
+// A grant is in effect only for the version it was given for, and for the confidentiality it covered; editing the
+// evidence (a new version) or raising its confidentiality reopens the release check.
+const evClear = (e, aud, named) => (e.cleared || []).find(c => c.aud === aud && (named == null || c.named === named) && confRank(e.conf) <= confRank(c.conf) && (c.ver || 1) === evVer(e));
+const evRelStr = e => ((e.cleared || []).length ? 'Cleared: ' + e.cleared.map(relGrantName).join('; ') : 'Not cleared');
+// Records that may appear in a report for `audience` ('Internal' | 'Funder-safe' | 'Public'):
 // approved, active, cleared for that audience at (or above) the record's current confidentiality, and the owner has
 // not withdrawn public/funder consent. Other screens (sponsor reports, metrics) use this; nothing else counts as released.
 // PUBLIC_FUNDER_EXCHANGE is checked again at the moment of reporting, at every level (organization, programme,
 // owner's current consent, record restriction): a later decline or withdrawal takes the record out of funder and
 // public reports straight away. An organization report is internal and does not need this purpose.
 function evReleasedTo(audience, list = S.evidence) {
-  return (list || []).filter(e => e.review === 'Approved' && e.lifecycle === 'Active' && !!evClear(e, audience) && (audience === 'Organisation report' || purposeOn('public', e.owner, { ctx: e.ctx, rec: e })));
+  return (list || []).filter(e => e.review === 'Approved' && e.lifecycle === 'Active' && !!evClear(e, audience) && (!relOutside(audience) || purposeOn('public', e.owner, { ctx: e.ctx, rec: e })));
+}
+// ---- JF-55 (CAP-08, retains BF-04): the five dimensions are frozen as separate fields — (1) review outcome,
+// (2) Evidence Support Level, (3) confidentiality, (4) lifecycle and version, (5) release. None is derived from
+// another and there is no combined status. Restricted / Confidential are confidentiality (who can see it), not a review
+// outcome; Withdrawn / Superseded / Archived are lifecycle, not a review outcome; Approved does not mean releasable.
+// The Support Level describes how well this item supports its claim — never a score of a person, team or project.
+const evVer = e => (Number.isInteger(+e.ver) && +e.ver > 0 ? +e.ver : 1);
+// The record as the UI, the API and exports carry it: five separate fields (lifecycle with its version).
+function evDimsOut(e) {
+  return {
+    review_outcome: e.review,
+    support_level: e.level,
+    confidentiality: e.conf,
+    lifecycle: e.lifecycle || 'Active',
+    version: evVer(e),
+    release: { state: evRelStr(e), clearances: (e.cleared || []).map(c => ({ audience: c.aud, named_recipient: c.named || null, purpose: c.purpose || null, version: c.ver || 1, cleared_at: c.at, covers_confidentiality: c.conf || null, in_effect: evClear(e, c.aud, c.named || undefined) === c && e.review === 'Approved' && (e.lifecycle || 'Active') === 'Active' })) },
+  };
+}
+// Invalid combinations: a value from one dimension stored in another, an unknown value, a release string that does
+// not match the clearances, or a score. Returns [] for a valid record. Used by migrate() and the acceptance tests.
+const EV_SCORE_KEYS = ['score', 'impact', 'impactScore', 'personScore', 'teamScore', 'projectScore'];
+function evDimProblems(e) {
+  const p = [];
+  if (!REVIEW.includes(e.review))
+    p.push(CONF.some(c => c[0] === e.review) ? `review outcome “${e.review}” is a confidentiality setting` : LIFECYCLE.includes(e.review) ? `review outcome “${e.review}” is a lifecycle state` : `review outcome “${e.review}” is not a review outcome`);
+  if (!LEVELS.some(l => l[0] === e.level)) p.push(`support level “${e.level}” is not E0–E4`);
+  if (!CONF.some(c => c[0] === e.conf)) p.push(REVIEW.includes(e.conf) ? `confidentiality “${e.conf}” is a review outcome` : `confidentiality “${e.conf}” is not a confidentiality setting`);
+  if (!LIFECYCLE.includes(e.lifecycle || 'Active')) p.push(REVIEW.includes(e.lifecycle) ? `lifecycle “${e.lifecycle}” is a review outcome` : `lifecycle “${e.lifecycle}” is not a lifecycle state`);
+  if (e.ver != null && !(Number.isInteger(+e.ver) && +e.ver > 0)) p.push(`version “${e.ver}” is not a positive whole number`);
+  if (!Array.isArray(e.cleared)) p.push('release has no clearance list');
+  else {
+    e.cleared.filter(c => !REL_AUD.includes(c.aud)).forEach(c => p.push(`release audience “${c.aud}” is unknown`));
+    if (e.release != null && e.release !== evRelStr(e)) p.push(`release “${e.release}” does not match its clearances (${evRelStr(e)})`);
+  }
+  EV_SCORE_KEYS.filter(k => k in e).forEach(k => p.push(`“${k}” is a score; Evidence Support is not a person, team or project score`));
+  return p;
 }
 // One history entry per dimension that changed.
 const evHist = (e, dim, from, to, note) => {
@@ -78,9 +126,15 @@ const evMember = e =>
     return o && memberOf(o);
   });
 // Who can see a record depends on its confidentiality, not on its review status.
+// JF-58: release request states, and the people a release identifies (rights-holders), who approve it themselves.
+const RR_HOLD = 'Awaiting rights-holder approval';
+const RR_REV = 'Owner authorised — disclosure review';
+const RR_OPEN = ['Awaiting owner decision', RR_HOLD, RR_REV];
+const relHolderOf = (x, pid = myId()) => (x.holders || []).find(y => y.pid === pid);
+const evHolderReqs = (e, pid = myId()) => (S.releases || []).filter(x => x.ev === e.id && relHolderOf(x, pid));
 const evVisible = e => {
   if (!e) return false;
-  if (e.owner === myId() || hasB('Reviewer') || evInDisclosure(e)) return true;
+  if (e.owner === myId() || hasB('Reviewer') || evInDisclosure(e) || evHolderReqs(e).length) return true;
   if (e.conf === 'Confidential') return false;
   if (e.conf === 'Restricted') return role() === 'F' && evMember(e);
   if (role() === 'F' || role() === 'A') return true;
@@ -116,10 +170,22 @@ function evMigrate() {
     if (!REVIEW.includes(e.review)) e.review = 'Submitted';
     if (!LIFECYCLE.includes(e.lifecycle)) e.lifecycle = 'Active';
     if (!Array.isArray(e.cleared)) e.cleared = /approved for funder|^released/i.test(e.release || '') ? [{ aud: 'Funder report', at: (e.history.find(x => /release/i.test(x.t)) || {}).at || today(), by: null, conf: e.conf }] : [];
+    // JF-58: old audience names become the matching grant, tied to the current version; an old public clearance is
+    // never relabelled Public — it needs a new Public request and disclosure review.
+    const v0 = evVer(e);
+    e.cleared = e.cleared.flatMap(c => {
+      if (REL_AUD.includes(c.aud)) return [{ ...c, ver: c.ver || v0, purpose: c.purpose || 'Recorded before release grants carried a purpose' }];
+      const to = REL_OLD[c.aud];
+      evHist(e, 'Release', 'Cleared: ' + c.aud, to ? 'Cleared: ' + to : 'Not carried over', to ? 'same grant under its new name, for version ' + v0 : '“' + c.aud + '” is not relabelled Public; a new Public release request and disclosure review are needed');
+      return to ? [{ ...c, aud: to, ver: v0, purpose: 'Recorded before release grants carried a purpose' }] : [];
+    });
+    if (e.intendedAud && e.intendedAud !== 'Programme only') e.intendedAud = relAudOf(e.intendedAud);
     e.release = evRelStr(e);
     e.comments = e.comments || [];
+    e.ver = evVer(e);
+    EV_SCORE_KEYS.filter(k => k in e).forEach(k => delete e[k]);
   });
-  (S.releases || []).forEach(x => (x.aud = x.aud || relAudOf(x.audience)));
+  (S.releases || []).forEach(x => (x.aud = relAudOf(x.aud || x.audience)));
   (S.harvests || []).forEach(x => {
     x.dissent = x.dissent || (x.contrib || []).filter(c => /^(Dissent|Missing voice):/.test(c.t)).map(c => ({ by: c.by, at: c.at || today(), kind: c.t.split(':')[0], t: c.t.replace(/^[^:]+:\s*/, '') }));
     if (!Array.isArray(x.cleared)) {
@@ -227,7 +293,7 @@ route('evidence', 'evidence', () => {
   }
   if (r === 'S') {
     // Only evidence cleared for this audience by a separate release decision; never every approved record.
-    const aud = r === 'S' ? 'Funder report' : 'Organisation report';
+    const aud = r === 'S' ? 'Funder-safe' : 'Internal'; // JF-58 release grants
     const ap = evReleasedTo(aud);
     return (
       head(
@@ -317,10 +383,14 @@ function evTable(list, withProject, key = 'evidence') {
         'Owner <b>' + nm(e.owner) + '</b>',
         withProject && evProjectName(e) ? 'Project <b>' + evProjectName(e) + '</b>' : '',
         (e.linked || []).length ? 'Linked to ' + (e.linked || []).map(cName).join(', ') : '',
-        evLevel(e.level),
-        `<span class="ev-rel ${(e.cleared || []).length ? '' : 'is-no'}">${h(e.release)}</span>`,
+        // JF-55: the five dimensions, each shown on its own and labelled
+        'Review <b>' + h(e.review) + '</b>',
+        'Support ' + evLevel(e.level),
+        'Confidentiality <b>' + h(e.conf) + '</b>',
+        'Lifecycle <b>' + h(e.lifecycle || 'Active') + ' · v' + evVer(e) + '</b>',
+        `Release <span class="ev-rel ${(e.cleared || []).length ? '' : 'is-no'}">${h(evRelStr(e))}</span>`,
       ],
-      badges: pill(e.review) + (e.conf && e.conf !== 'Programme' ? pill(e.conf, CONF_PILL[e.conf]) : '') + (e.lifecycle && e.lifecycle !== 'Active' ? pill(e.lifecycle) : ''),
+      badges: pill(e.review) + pill(e.conf, CONF_PILL[e.conf]) + pill(e.lifecycle || 'Active'),
       primary: L('Open', 'evidence', { id: e.id }, 'btn btn-s btn-sm'),
     }),
     empty: ['award', 'No evidence here yet', 'Evidence you upload, or can see, appears here.', ''],
@@ -350,10 +420,10 @@ function evDims(e) {
     ? e.cleared.map(c => `<span class="ev-rel">Cleared: ${h(c.aud)}</span>${evClear(e, c.aud) ? '' : `<span class="cap">Covers ${h(c.conf)} only — not in effect while ${h(e.conf)}</span>`}`).join('') + (live ? '' : '<span class="cap">Not in effect: only approved, active evidence is released</span>')
     : '<span class="ev-rel is-no">Not cleared</span><span class="cap">No audience outside the programme</span>';
   return `<div class="ev-dims" aria-label="Evidence status">${[
-    ['Review status', pill(e.review) + '<span class="cap">Quality review</span>'],
-    ['Evidence Support', evLevel(e.level) + `<span class="cap">${h((LEVELS.find(l => l[0] === e.level) || [])[1] || '')}</span>`],
-    ['Confidentiality', pill(e.conf, CONF_PILL[e.conf]) + `<span class="cap" title="${h(confMeaning(e.conf))}">${h(CONF_SHORT[e.conf] || '')}</span>`],
-    ['Lifecycle', pill(life) + `<span class="cap">${life === 'Active' ? 'In use' : life === 'Withdrawn' ? 'Withdrawn by the owner; history kept' : life === 'Superseded' ? 'Replaced by a newer item' : 'Kept for the record only'}</span>`],
+    ['Review status', pill(e.review) + `<span class="cap">Quality review${e.review === 'Approved' ? ' · approved is not released' : ''}</span>`],
+    ['Evidence Support', evLevel(e.level) + `<span class="cap">${h((LEVELS.find(l => l[0] === e.level) || [])[1] || '')} · how well this item supports its claim, not a score of a person or project</span>`],
+    ['Confidentiality', pill(e.conf, CONF_PILL[e.conf]) + `<span class="cap" title="${h(confMeaning(e.conf))}">${h(CONF_SHORT[e.conf] || '')} · who can see it, not a review outcome</span>`],
+    ['Lifecycle / version', pill(life) + ' <span class="ev-ver">v' + evVer(e) + '</span>' + `<span class="cap">${life === 'Active' ? 'In use' : life === 'Withdrawn' ? 'Withdrawn by the owner; history kept' : life === 'Superseded' ? 'Replaced by a newer item' : 'Kept for the record only'}</span>`],
     ['Release', rel],
   ]
     .map(([k, v]) => `<div><span class="lbl">${k}</span>${v}</div>`)
@@ -370,26 +440,50 @@ const evStoryRows = (rr, owner) =>
       return `<div class="lrow ev-rr"><div class="lt"><b>Identifiable story request</b><p class="cap">${h(x.audience)} · from ${nm(x.requester)} · ${fmt(x.at)}</p>${x.purpose ? `<p class="cap">Why: ${h(x.purpose)}</p>` : ''}<p class="cap">${h(x.status === 'Awaiting owner decision' && owner ? 'Awaiting your decision' : x.status)}</p></div>${act}</div>`;
     })
     .join('');
+// JF-58: a person the evidence identifies sees each release that waits for them, and decides it themselves.
+function evHolderCard(e, rr) {
+  const mine = rr.filter(x => x.status === RR_HOLD && (relHolderOf(x) || {}).status === 'Awaiting approval');
+  return mine
+    .map(x =>
+      card(
+        'Your approval is needed',
+        'This evidence identifies you. It is released only if you and everyone else it identifies approve, and an Organization Admin then completes disclosure review.',
+        `<p><b>${h(REL_AUD_LABEL[x.aud] || x.aud)}${x.named ? ': ' + h(x.named) : ''}</b></p><p class="cap">Purpose: ${h(x.purpose || '—')} · version v${x.ver || 1} · asked by ${nm(x.authBy || e.owner)}</p><div class="row wrap">${B('Decline', 'relHolder', { id: x.id, v: 'Declined' })}${B('Approve this release', 'relHolder', { id: x.id, v: 'Approved' }, 'btn-p btn-sm')}</div>`,
+        '',
+        'accent',
+      ),
+    )
+    .join('');
+}
 function evReleaseCard(e, rr) {
   const live = e.review === 'Approved' && e.lifecycle === 'Active';
+  // JF-58: one row per release state; each grant is listed with its version and purpose, and each open request with
+  // where it is waiting. A new audience, recipient or purpose is always a new request.
   const rows = REL_AUD.map(a => {
-    const c = (e.cleared || []).find(x => x.aud === a);
-    const xs = rr.filter(x => x.kind !== 'story' && (x.aud || relAudOf(x.audience)) === a);
-    const ask = xs.find(x => x.status === 'Awaiting owner decision');
-    const inRev = xs.find(x => x.status === 'Owner authorised — disclosure review');
-    const last = xs[xs.length - 1];
-    const covered = !!evClear(e, a);
-    const st = c ? `Cleared ${fmt(c.at)}${c.conf && c.conf !== 'Programme' ? ' · covers ' + h(c.conf) + ' content' : ''}${covered ? '' : ' · not in effect while ' + h(e.conf)}` : ask ? 'Requested by ' + nm(ask.requester) + ' — awaiting your decision' : inRev ? 'Authorised by you — in disclosure review' : last ? h(last.status) : 'Not cleared';
-    const act = ask
-      ? B('Decline', 'relDecide', { id: ask.id, v: 'Declined by owner' }) + B('Authorise', 'relDecide', { id: ask.id, v: 'Owner authorised — disclosure review' }, 'btn-p btn-sm')
-      : !covered && !inRev && live
-        ? B('Request clearance', 'relNew', { id: e.id, aud: a })
-        : '';
-    return `<div class="lrow ev-rr"><div class="lt"><b>${h(a)}</b><p class="cap">${st}</p></div>${act}</div>`;
+    const gs = (e.cleared || []).filter(c => c.aud === a);
+    const xs = rr.filter(x => x.kind !== 'story' && relAudOf(x.aud || x.audience) === a);
+    const open = xs.filter(x => RR_OPEN.includes(x.status));
+    const last = xs.filter(x => !RR_OPEN.includes(x.status) && x.status !== 'Released').slice(-1)[0];
+    const grant = c => {
+      const on = evClear(e, c.aud, c.named || undefined) === c;
+      const off = (c.ver || 1) !== evVer(e) ? 'not in effect: the evidence is now v' + evVer(e) + ' — request again' : !on ? 'not in effect while ' + h(e.conf) : '';
+      return `<p class="cap">${c.named ? '<b>' + h(c.named) + '</b> · ' : ''}Cleared ${fmt(c.at)} · v${c.ver || 1} · purpose: ${h(c.purpose || '—')}${c.conf && c.conf !== 'Programme' ? ' · covers ' + h(c.conf) + ' content' : ''}${off ? ' · <b>' + off + '</b>' : ''}</p>`;
+    };
+    const req = x =>
+      `<p class="cap">${x.named ? '<b>' + h(x.named) + '</b> · ' : ''}${x.purpose ? 'Purpose: ' + h(x.purpose) + ' · ' : ''}${
+        x.status === 'Awaiting owner decision'
+          ? 'Requested by ' + nm(x.requester) + ' — awaiting your decision'
+          : x.status === RR_HOLD
+            ? 'Waiting for approval from ' + x.holders.filter(y => y.status !== 'Approved').map(y => nm(y.pid)).join(', ')
+            : 'Authorised by you — in disclosure review'
+      }</p>${x.status === 'Awaiting owner decision' ? `<div class="row wrap">${B('Decline', 'relDecide', { id: x.id, v: 'Declined by owner' })}${B('Authorise', 'relDecide', { id: x.id, v: 'Owner authorised — disclosure review' }, 'btn-p btn-sm')}</div>` : ''}`;
+    const st = gs.map(grant).join('') + open.map(req).join('') + (last ? `<p class="cap">Last request: ${h(last.status)}</p>` : '') || '<p class="cap">Not cleared</p>';
+    const act = live ? B(gs.length || open.length ? 'New request' : 'Request release', 'relNew', { id: e.id, aud: a }) : '';
+    return `<div class="lrow ev-rr"><div class="lt"><b>${h(a)}</b>${st}</div>${act}</div>`;
   }).join('') + evStoryRows(rr, true);
   return card(
     'Release',
-    'A separate decision for each audience. Approval never releases evidence.',
+    'Internal, Named audience, Funder-safe and Public are separate grants, each for this version and a stated purpose. Approval never releases evidence.',
     rows +
       (live ? '' : '<p class="cap">Only approved, active evidence can be cleared for an audience.</p>') +
       (consent(myId(), 'public') !== 'Granted' ? banner('warn', '', `Your public/funder release permission is ${h(consent(myId(), 'public').toLowerCase())}. You can change this in ${L('My records & consent', 'privacy', { tab: 'consent' })} before you authorise a release.`) : '') +
@@ -437,6 +531,10 @@ function evDetail(e) {
         ['Project', evProjects(e).map(p => (can('projects') && (p.owner === myId() || role() !== 'P') ? L(h(p.title), 'project', { id: p.id }) : h(p.title))).join(', ') || '<span class="cap">Not linked to a project</span>'],
         ['Owner', nm(e.owner)],
         ['Source', h(e.source)],
+        // JF-54: a promoted chat attachment keeps where it came from, who promoted it and the sharing confirmation
+        e.prov && ['Provenance', 'Chat attachment “' + h(e.prov.file) + '” posted by ' + nm(e.prov.author) + ' in ' + h((byId(e.prov.kind, e.prov.space) || {}).name || 'a conversation') + ' on ' + fmt(e.prov.postedAt) + ' · promoted by ' + nm(e.prov.by) + ' on ' + fmt(e.prov.at)],
+        e.rights && ['Right to share', 'Confirmed by ' + nm(e.rights.by) + ' on ' + fmt(e.rights.at) + (e.rights.consent ? ' · consent of the people named or shown confirmed' : '')],
+        e.intendedAud && ['Intended audience', h(e.intendedAud) + ' <span class="cap">· release: ' + h(evRelStr(e)) + '</span>'],
         ['Purpose', h(e.purpose)],
         ['Confidentiality', h(e.conf) + ' — ' + h(confMeaning(e.conf))],
         ['Retention', h(e.retention)],
@@ -455,6 +553,9 @@ function evDetail(e) {
  ${!own && reviewable && auth && !conflict && !mine ? card('Review', '', '<p class="cap">Assigned to ' + nm(e.assignee) + '. Only the assigned reviewer reviews it.</p>') : ''}
  ${!own && reviewable && !auth && role() === 'F' ? card('Review', '', reviewerLock('Approve or reject evidence')) : ''}
  ${own && e.review === 'Needs Revision' && e.lifecycle === 'Active' ? card('Revise and resubmit', 'History is kept.', B('Resubmit', 'evResub', { id: e.id }, 'btn-p btn-block')) : ''}
+ ${evHolderCard(e, rr)}
+ ${evCorrectable(e) ? card('Correct this evidence', 'Found an error after approval? A correction makes a new version that goes back to review. The old version is kept as Superseded, and anything that relied on it is marked for review.', B(ic('refresh', 14) + 'Correct', 'evCorrect', { id: e.id }, 'btn-s btn-block')) : ''}
+ ${corrCard('evidence', e)}
  ${own ? evReleaseCard(e, rr) : ''}
  ${own ? recordPurposesCard(e) : ''}
  ${own && e.lifecycle === 'Active' ? CB('Withdraw evidence', 'evWithdraw', { id: e.id }, 'Withdraw this evidence? Its lifecycle becomes Withdrawn: it leaves review and stops counting in any release. Its review status and history are kept.') : ''}
@@ -468,7 +569,7 @@ function evDetail(e) {
            return card(
              'Disclosure review — Organization Admin',
              'Small or distinctive groups and sensitive narratives are suppressed, combined or withheld before release.',
-             `<b>${x.kind === 'story' ? 'Identifiable story request — ' + h(x.audience) : h(REL_AUD_LABEL[aud] || aud)}</b>${x.kind === 'story' && x.purpose ? `<p class="cap">Why: ${h(x.purpose)}</p>` : ''}<p class="cap">Requested ${fmt(x.at)} · ${h(e.review)} · ${h(e.lifecycle)} · ${h(e.conf)}</p>${covers ? banner('warn', '', `This record is ${h(e.conf)}. Releasing it means your clearance explicitly covers ${h(e.conf)} content for this audience.`) : ''}<div class="row ev-dr">${B('Withhold', 'relDecide', { id: x.id, v: 'Withheld after disclosure review' })}${e.review === 'Approved' && e.lifecycle === 'Active' ? B(covers ? 'Release — covers ' + h(e.conf) + ' content' : 'Release', 'relDecide', { id: x.id, v: 'Released', cover: e.conf }, 'btn-p btn-sm') : '<span class="cap">Only approved, active evidence can be released.</span>'}</div>`,
+             `<b>${x.kind === 'story' ? 'Identifiable story request — ' + h(x.audience) : h(REL_AUD_LABEL[aud] || aud) + (x.named ? ': ' + h(x.named) : '')}</b>${x.purpose ? `<p class="cap">${x.kind === 'story' ? 'Why' : 'Purpose'}: ${h(x.purpose)}</p>` : ''}${x.kind !== 'story' ? `<p class="cap">For version v${x.ver || 1}${(x.ver || 1) !== evVer(e) ? ' — <b>the evidence is now v' + evVer(e) + '; it cannot be released under this request</b>' : ''}</p>` : ''}${x.ident ? `<p class="cap">Identifies: ${[...(x.holders || []).map(y => nm(y.pid) + ' (' + h(y.status) + ')'), x.ext ? h(x.ext.name) + ' — outside PHOENIX; written consent: ' + h(x.ext.how) + ' (check it before releasing)' : ''].filter(Boolean).join('; ')}</p>` : ''}<p class="cap">Requested ${fmt(x.at)} · ${h(e.review)} · ${h(e.lifecycle)} · ${h(e.conf)}</p>${covers ?banner('warn', '', `This record is ${h(e.conf)}. Releasing it means your clearance explicitly covers ${h(e.conf)} content for this audience.`) : ''}<div class="row ev-dr">${B('Withhold', 'relDecide', { id: x.id, v: 'Withheld after disclosure review' })}${e.review === 'Approved' && e.lifecycle === 'Active' ? B(covers ? 'Release — covers ' + h(e.conf) + ' content' : 'Release', 'relDecide', { id: x.id, v: 'Released', cover: e.conf }, 'btn-p btn-sm') : '<span class="cap">Only approved, active evidence can be released.</span>'}</div>`,
            );
          })
          .join('')
@@ -543,6 +644,13 @@ function evReviewRefused(e, v) {
 // Records a review on the evidence itself. Used by the evidence page and by the Steward's milestone review.
 function evApplyReview(e, review, level, limits, comment) {
   if (!e || !REVIEW_OUTCOMES.some(o => o[0] === review)) return evReviewRefused(e, review);
+  // JF-55: the support level is its own dimension, E0–E4 only
+  if (!LEVELS.some(l => l[0] === level)) {
+    audit('Evidence review refused', e.id, '“' + level + '” is not an Evidence Support Level', 'denied');
+    toast('Not saved: “' + level + '” is not an Evidence Support Level. Use E0 to E4.', 'err');
+    render();
+    return false;
+  }
   if (e.lifecycle !== 'Active') {
     audit('Evidence review refused', e.id, 'lifecycle is ' + e.lifecycle, 'denied');
     toast('Not saved: this evidence is ' + e.lifecycle.toLowerCase() + ', so it is not under review.', 'err');
@@ -562,16 +670,17 @@ function evApplyReview(e, review, level, limits, comment) {
   // Approval suggests a profile change; the participant decides. One pending suggestion per evidence item.
   if (review === 'Approved' && !S.candidates.some(c => c.ev === e.id && c.status === 'Pending')) {
     const verified = hasB('Reviewer') && +String(level).slice(1) >= 3;
-    S.candidates.push({
-      id: uid('cd'),
+    S.candidates.push(candNew({
       pid: e.owner,
       ev: e.id,
+      evs: [e.id],
       field: 'Capability',
       value: e.claim,
       source: `Evidence “${e.title}” approved at ${level} by ${me().name}`,
+      src: { r: 'evidence', p: { id: e.id }, label: e.title },
       prov: verified ? 'Reviewer-verified' : 'Evidence-supported',
-      status: 'Pending',
-    });
+      ...candEvWhy(e, level, me().name),
+    }));
     notify(e.owner, 'A profile change suggested by your approved evidence is waiting for your decision', 'profile', { tab: 'cand' });
   }
   if (/negative|harm|unintended/i.test(limits))
@@ -714,7 +823,9 @@ F.eve = d => {
   }
   if (ch.length) {
     Object.assign(e, next);
-    e.history.push({ at: today(), by: myId(), t: 'Edited by the owner: ' + ch.join(', ') });
+    // JF-55: a change to what is reviewed makes a new version; lifecycle stays as it is
+    e.ver = evVer(e) + 1;
+    e.history.push({ at: today(), by: myId(), dim: 'Version', t: 'Version ' + e.ver + ' — edited by the owner: ' + ch.join(', ') });
     audit('Evidence edited', e.id, ch.join(', '));
   }
   if (confCh) evSetConf(e, d.conf, 'set by the owner');
@@ -742,81 +853,157 @@ A.evWithdraw = d => {
   if (e.lifecycle === 'Withdrawn') return ok();
   evHist(e, 'Lifecycle', e.lifecycle, 'Withdrawn', 'withdrawn by the owner');
   e.lifecycle = 'Withdrawn';
-  S.releases.filter(x => x.ev === e.id && ['Awaiting owner decision', 'Owner authorised — disclosure review'].includes(x.status)).forEach(x => (x.status = 'Stopped — evidence withdrawn'));
+  // JF-91: the withdrawal record marks every derivative (claims, suggestions, releases, links, exports) and stops
+  // open release requests; then anything still open is stopped as before
+  corrCreate('evidence', e, 'Withdrawal', (d.why || '').trim() || 'Withdrawn by the owner', evVer(e));
+  S.releases.filter(x => x.ev === e.id && RR_OPEN.includes(x.status)).forEach(x => (x.status = 'Stopped — evidence withdrawn'));
   audit('Evidence withdrawn', e.id, 'lifecycle only');
-  toast('Withdrawn. It no longer counts in any release; its history is kept.');
+  toast('Withdrawn. It no longer counts in any release; claims and exports that relied on it are marked for review. Its history is kept.');
   ok();
 };
 const evReleasable = e => e && e.review === 'Approved' && e.lifecycle === 'Active';
+// ---- JF-58: a release request names the audience (and, for a named audience, the recipient), the purpose and the
+// version it covers. Material that identifies other people needs each of them to approve before the Organization
+// Admin's disclosure review; an external rights-holder's written consent is recorded and checked in that review.
+const relIdentFixed = e => /^I ·/.test(e.type || ''); // testimony / lived experience always identifies someone
 A.relNew = d => {
   const e = byId('evidence', d.id);
+  const ask = d.ask && byId('releases', d.ask);
   clearF('rel');
-  const noC = consent(myId(), 'public') !== 'Granted';
-  modal(
-    'Authorise a release',
-    () =>
-      `<form data-f="rel" class="col" style="gap:14px" novalidate><input type="hidden" name="id" value="${d.id}">${fi('rel', 'aud', 'Audience and purpose', { type: 'select', req: true, value: d.aud || '', opts: REL_AUD.map(a => [a, REL_AUD_LABEL[a]]), ph: 'Select' })}${noC ? banner('warn', 'Public/funder release permission is off', `You can change this in ${L('My records & consent', 'privacy', { tab: 'consent' })} first.`) : ''}${e && e.conf !== 'Programme' ? banner('info', '', `This record is ${h(e.conf)}. The Organization Admin must explicitly cover ${h(e.conf)} content, or it stays out of this audience.`) : ''}${banner('info', '', 'An Organization Admin completes disclosure review before anything is released. This decision covers this audience only.')}${fi('rel', 'ok', 'I authorise this specific release', { type: 'checkbox', req: true })}<div class="actions"><span></span><button class="btn btn-p" type="submit" ${noC ? 'disabled' : ''}>Authorise</button></div></form>`,
-  );
+  mselReset('rel', 'holders');
+  UI.form.rel = { aud: d.aud || (ask && ask.aud) || '', purpose: (ask && ask.purpose) || '', ident: relIdentFixed(e) ? 'yes' : '' };
+  const pool = evRolePool('contributors', evCtx(e)).filter(p => p.pid !== e.owner);
+  modal('Request a release', () => {
+    const noC = relOutside(fv('rel', 'aud')) && consent(myId(), 'public') !== 'Granted';
+    return `<form data-f="rel" class="col" style="gap:14px" novalidate>${errSum('rel')}<input type="hidden" name="id" value="${d.id}"><input type="hidden" name="ask" value="${h(d.ask || '')}">${ask ? banner('info', 'Requested by ' + nm(ask.requester), h(ask.audience || '') + (ask.purpose ? ' · ' + h(ask.purpose) : '')) : ''}
+  ${fi('rel', 'aud', 'Release audience', { type: 'select', req: true, ph: 'Select', ch: 'relAud', opts: REL_AUD.map(a => [a, REL_AUD_LABEL[a]]), help: 'Each audience is a separate grant. Internal approval does not allow sharing with a funder or anyone wider.' })}
+  ${fv('rel', 'aud') === 'Named audience' ? fi('rel', 'named', 'Named recipient', { req: true, ph: 'e.g. Ward 7 residents’ association', help: 'The grant covers this person or organisation only.' }) : ''}
+  ${fi('rel', 'purpose', 'Purpose of this release', { req: true, ph: 'e.g. Year-1 funder progress report', help: 'A different purpose later is a new request.' })}
+  <div><span class="lbl">Covers</span><div>This evidence, version v${evVer(e)} <span class="cap">· a later version needs a new release check</span></div></div>
+  ${relIdentFixed(e) ? banner('info', 'Testimony identifies people', 'Testimony and lived-experience material always needs the approval of the people it identifies.') : fi('rel', 'ident', 'Does it identify anyone other than you (testimony, quotes, photos, participant material)?', { type: 'select', req: true, ph: 'Select', ch: 'relAud', opts: [['yes', 'Yes'], ['no', 'No']] })}
+  ${fv('rel', 'ident') === 'yes' ? msel('rel', 'holders', 'People on PHOENIX it identifies', pool, [], { help: 'Each of them is asked to approve this release. Nothing goes to disclosure review until they all have.' }) + `<div class="f2">${fi('rel', 'extName', 'Rights-holder outside PHOENIX (optional)', { ph: 'Name' })}${fi('rel', 'extHow', 'How their written consent was obtained', { ph: 'e.g. signed consent form, 12 Oct' })}</div>` : ''}
+  ${noC ? banner('warn', 'Public/funder release permission is off', `You can change this in ${L('My records & consent', 'privacy', { tab: 'consent' })} first.`) : ''}${e && e.conf !== 'Programme' ? banner('info', '', `This record is ${h(e.conf)}. The Organization Admin must explicitly cover ${h(e.conf)} content, or it stays out of this audience.`) : ''}
+  ${fi('rel', 'ok', 'I authorise this specific release', { type: 'checkbox', req: true })}<div class="actions"><span></span><button class="btn btn-p" type="submit" ${noC ? 'disabled' : ''}>Authorise</button></div></form>`;
+  });
+};
+A.relAud = (d, el) => {
+  snapForms();
+  UI.form.rel = { ...(UI.form.rel || {}), [el.name]: el.value };
+  render();
 };
 F.rel = d => {
-  if (!validate('rel', d, { aud: ['req'], ok: [['req', 'Tick to authorise.']] })) return render();
   const e = byId('evidence', d.id);
-  const why = !e || e.owner !== myId()
-    ? 'only the owner can authorise a release'
-    : !REL_AUD.includes(d.aud)
-    ? 'choose one of the listed audiences'
-    : !evReleasable(e)
-      ? 'only approved, active evidence can be released'
-      : d.aud !== 'Organisation report' && !authorizePurpose('public', e.owner, { ctx: e.ctx, rec: e }, 'Release authorisation').ok
-        ? purposeCheck('public', e.owner, { ctx: e.ctx, rec: e }).why + ' Change it first if you want this released.'
-        : evClear(e, d.aud) || S.releases.some(x => x.ev === e.id && x.kind !== 'story' && (x.aud || relAudOf(x.audience)) === d.aud && x.status === 'Owner authorised — disclosure review')
-          ? 'this audience is already cleared or in disclosure review'
-          : '';
+  const ask = d.ask ? byId('releases', d.ask) : null;
+  const ident = !!e && (relIdentFixed(e) || d.ident === 'yes');
+  const holders = [...new Set([].concat(d.holders || []))].filter(p => p && e && p !== e.owner);
+  const ext = (d.extName || '').trim();
+  const rules = { aud: [['fn', { f: v => REL_AUD.includes(v), m: 'Choose an audience.' }]], purpose: ['req'], ok: [['req', 'Tick to authorise.']] };
+  if (d.aud === 'Named audience') rules.named = [['req', 'Name the person or organisation.']];
+  if (e && !relIdentFixed(e)) rules.ident = [['req', 'Say whether it identifies anyone.']];
+  if (ident) rules.holders = [['fn', { f: () => holders.length > 0 || !!ext, m: 'Choose the people it identifies, or record a rights-holder outside PHOENIX.' }]];
+  if (ext) rules.extHow = [['req', 'Say how their written consent was obtained.']];
+  if (!validate('rel', d, rules)) return render();
+  const named = d.aud === 'Named audience' ? d.named.trim() : '';
+  const purpose = d.purpose.trim();
+  const same = x => x.aud === d.aud && (x.named || '') === named && (x.purpose || '').toLowerCase() === purpose.toLowerCase();
+  const why =
+    !e || e.owner !== myId()
+      ? 'only the owner can authorise a release'
+      : !evReleasable(e)
+        ? 'only approved, active evidence can be released'
+        : relOutside(d.aud) && !authorizePurpose('public', e.owner, { ctx: e.ctx, rec: e }, 'Release authorisation').ok
+          ? purposeCheck('public', e.owner, { ctx: e.ctx, rec: e }).why + ' Change it first if you want this released.'
+          : (e.cleared || []).some(c => same(c) && evClear(e, c.aud, c.named || undefined) === c) || S.releases.some(x => x.ev === e.id && x.kind !== 'story' && x !== ask && same(x) && RR_OPEN.includes(x.status))
+            ? 'this audience and purpose is already cleared or in progress — a different audience or purpose is a new request'
+            : '';
   if (why) {
     UI.modal = null;
     return deny(why, d.id);
   }
-  S.releases.push({ id: uid('rr'), ev: d.id, requester: myId(), audience: REL_AUD_LABEL[d.aud], aud: d.aud, status: 'Owner authorised — disclosure review', at: today() });
-  e.history.push({ at: today(), by: myId(), t: 'Release: owner authorised ' + d.aud + ' — awaiting Organization Admin disclosure review' });
-  evStewards(evCtx(e)).forEach(p => notify(p, 'Disclosure review needed: ' + e.title + ' (' + d.aud + ')', 'evidence', { id: d.id }));
-  audit('Release authorised by owner', d.id, d.aud);
+  const x = ask || { id: uid('rr'), ev: e.id, requester: myId(), at: today() };
+  if (!ask) S.releases.push(x);
+  Object.assign(x, {
+    aud: d.aud,
+    audience: REL_AUD_LABEL[d.aud] + (named ? ': ' + named : ''),
+    named,
+    purpose,
+    ver: evVer(e),
+    ident,
+    holders: holders.map(pid => ({ pid, status: 'Awaiting approval' })),
+    ext: ext ? { name: ext, how: d.extHow.trim() } : null,
+    authBy: myId(),
+    authAt: today(),
+  });
+  x.status = x.holders.length ? RR_HOLD : RR_REV;
+  const who = [...x.holders.map(y => P(y.pid).name), x.ext ? x.ext.name + ' (outside PHOENIX)' : ''].filter(Boolean).join(', ');
+  e.history.push({ at: today(), by: myId(), dim: 'Release', t: 'Release request: ' + relGrantName(x) + ' · purpose: ' + purpose + ' · version ' + x.ver + (ident ? ' · identifies ' + who : '') + ' — ' + (x.holders.length ? 'awaiting rights-holder approval' : 'awaiting Organization Admin disclosure review') });
+  if (x.holders.length) x.holders.forEach(y => notify(y.pid, `${me().name} asks for your approval to release “${e.title}”, which identifies you, to ${relGrantName(x)}. Purpose: ${purpose}`, 'evidence', { id: e.id }));
+  else evStewards(evCtx(e)).forEach(p => notify(p, 'Disclosure review needed: ' + e.title + ' (' + relGrantName(x) + ')', 'evidence', { id: e.id }));
+  audit('Release authorised by owner', e.id, relGrantName(x) + ' · ' + purpose + ' · v' + x.ver + (ident ? ' · identifiable' : ''));
   UI.modal = null;
   clearF('rel');
+  mselReset('rel', 'holders');
+  toast(x.holders.length ? 'Authorised. The people it identifies are asked to approve before disclosure review.' : 'Authorised. An Organization Admin completes disclosure review.');
+  ok();
+};
+// A person the release identifies approves or declines it themselves. One decline stops the request.
+A.relHolder = d => {
+  const x = byId('releases', d.id);
+  const e = byId('evidence', x.ev);
+  const y = relHolderOf(x);
+  const yes = d.v === 'Approved';
+  Object.assign(y, { status: yes ? 'Approved' : 'Declined', at: today() });
+  e.history.push({ at: today(), by: myId(), dim: 'Release', t: 'Rights-holder ' + me().name + (yes ? ' approved' : ' declined') + ' the release to ' + relGrantName(x) });
+  if (!yes) {
+    x.status = 'Declined by rights-holder';
+    notify(e.owner, `${me().name} declined the release of “${e.title}” to ${relGrantName(x)}`, 'evidence', { id: e.id });
+  } else if (x.holders.every(z => z.status === 'Approved')) {
+    x.status = RR_REV;
+    notify(e.owner, `Everyone identified approved the release of “${e.title}” to ${relGrantName(x)}. It is now in disclosure review.`, 'evidence', { id: e.id });
+    evStewards(evCtx(e)).forEach(p => notify(p, 'Disclosure review needed: ' + e.title + ' (' + relGrantName(x) + ')', 'evidence', { id: e.id }));
+  }
+  audit('Release rights-holder decision', x.id, relGrantName(x) + ' · ' + y.status);
+  toast(yes ? 'Approval recorded.' : 'Declined. The release will not go ahead.');
   ok();
 };
 A.relDecide = d => {
   const x = byId('releases', d.id);
   const e = byId('evidence', x.ev);
-  const aud = (x.aud = x.aud || relAudOf(x.audience));
+  const aud = (x.aud = relAudOf(x.aud || x.audience));
+  const story = x.kind === 'story';
+  // An owner authorising someone else's request fills in the same release form (purpose, version, people identified).
+  if (d.v.startsWith('Owner authorised') && !story) return A.relNew({ id: e.id, aud, ask: x.id });
   if (d.v.startsWith('Owner authorised')) {
-    if (aud !== 'Organisation report' && !authorizePurpose('public', e.owner, { ctx: e.ctx, rec: e }, 'Release decision').ok) return deny(purposeCheck('public', e.owner, { ctx: e.ctx, rec: e }).why);
+    if (relOutside(aud) && !authorizePurpose('public', e.owner, { ctx: e.ctx, rec: e }, 'Release decision').ok) return deny(purposeCheck('public', e.owner, { ctx: e.ctx, rec: e }).why);
     if (!evReleasable(e)) return deny('only approved, active evidence can be released', e.id);
   }
-  if (['Released', 'Withheld after disclosure review'].includes(d.v) && x.status !== 'Owner authorised — disclosure review') return deny('the owner has not authorised this release', x.id);
+  if (['Released', 'Withheld after disclosure review'].includes(d.v) && x.status !== RR_REV) return deny('the owner and everyone it identifies have not all authorised this release', x.id);
   if (d.v === 'Released' && !evReleasable(e)) return deny('only approved, active evidence can be released', e.id);
+  if (d.v === 'Released' && !story && (x.ver || 1) !== evVer(e)) return deny('the evidence has changed since this request (now version ' + evVer(e) + '); the owner makes a new request', e.id);
   x.status = d.v;
-  const story = x.kind === 'story';
   if (d.v === 'Released' && story) {
     // an identifiable story is released for that one use only; it is not an aggregate audience clearance
     x.cover = CONF.some(c => c[0] === d.cover) ? d.cover : 'Programme';
     evHist(e, 'Release', 'Identifiable story request', 'Released for ' + x.audience, 'disclosure review by ' + me().name + '; not an audience clearance');
   } else if (d.v === 'Released') {
-    const before = e.release;
+    const before = evRelStr(e);
     const cover = CONF.some(c => c[0] === d.cover) ? d.cover : 'Programme';
-    e.cleared = (e.cleared || []).filter(c => c.aud !== aud);
-    e.cleared.push({ aud, at: today(), by: myId(), rr: x.id, conf: cover });
+    const g = { aud, ...(x.named ? { named: x.named } : {}), purpose: x.purpose || '', ver: x.ver || evVer(e), at: today(), by: myId(), rr: x.id, conf: cover };
+    e.cleared = (e.cleared || []).filter(c => !(c.aud === aud && (c.named || '') === (x.named || '') && (c.purpose || '').toLowerCase() === (x.purpose || '').toLowerCase()));
+    e.cleared.push(g);
     e.release = evRelStr(e);
-    evHist(e, 'Release', before, 'Cleared: ' + aud, 'disclosure review by ' + me().name + (cover !== 'Programme' ? '; covers ' + cover + ' content' : ''));
-  } else e.history.push({ at: today(), by: myId(), t: 'Release (' + (story ? 'Identifiable story request' : aud) + '): ' + d.v });
-  const what = story ? 'identifiable story request' : aud;
+    evHist(e, 'Release', before, 'Cleared: ' + relGrantName(g), 'version ' + g.ver + ' · purpose: ' + (g.purpose || '—') + ' · disclosure review by ' + me().name + (cover !== 'Programme' ? '; covers ' + cover + ' content' : ''));
+  } else e.history.push({ at: today(), by: myId(), t: 'Release (' + (story ? 'Identifiable story request' : relGrantName(x)) + '): ' + d.v });
+  const what = story ? 'identifiable story request' : relGrantName(x);
   if (d.v.startsWith('Owner authorised')) evStewards(evCtx(e)).forEach(p => notify(p, 'Disclosure review needed: ' + e.title + ' (' + what + ')', 'evidence', { id: e.id }));
   notify(e.owner, 'Release decision (' + what + '): ' + d.v, 'evidence', { id: e.id });
-  if (story && x.requester && x.requester !== myId()) notify(x.requester, 'Your identifiable story request about “' + e.title + '”: ' + d.v, 'evidence');
+  if (x.requester && x.requester !== myId() && x.requester !== e.owner) notify(x.requester, 'Your release request about “' + e.title + '”: ' + d.v, 'evidence');
   audit('Release decision', x.id, what + ' · ' + d.v);
   ok();
 };
 // ---- evidence formats: a file, a link, a written reflection or output, or a reference to a repository record
 const EV_FMTS = ['File upload', 'Link', 'Reflection or written output', 'Repository record'];
+const EV_PURPOSES = ['Project evidence', 'Milestone evidence', 'Learning evidence', 'Personal learning record (not public)'];
 const evRecordsFor = spaces =>
   S.records.filter(r => r.state === 'Active' && (r.owner === myId() || r.linked.some(l => spaces.some(s => s.id === l))));
 function neFmtFields(f, fmt, spaces) {
@@ -836,7 +1023,7 @@ function neFmtFields(f, fmt, spaces) {
 function neTaskField(f, spaces) {
   const opts = spaces
     .filter(s => byId('rooms', s.id))
-    .flatMap(x => x.tasks.filter(k => !['Proposed', 'Declined'].includes(k.status)).map(k => [x.id + '|' + k.id, x.name + ' · ' + k.t + ' (' + k.status + ')']));
+    .flatMap(x => x.tasks.filter(k => !['Proposed', 'Declined', 'Cancelled'].includes(k.status)).map(k => [x.id + '|' + k.id, x.name + ' · ' + k.t + ' (' + k.status + ')']));
   if (!opts.length) return '';
   const def = UI.p.task && UI.p.link ? UI.p.link + '|' + UI.p.task : '';
   return fi(f, 'task', 'Supports deliverable', { type: 'select', ph: 'Not tied to one deliverable', opts, value: def, help: 'Optional. The evidence is attached to that deliverable as supporting evidence.' });
@@ -878,7 +1065,7 @@ route('newevidence', 'evidence', () => {
  ${fi(f, 'title', 'Title', { req: true })}<div class="f2">${fi(f, 'type', 'Evidence type', { type: 'select', req: true, ph: 'Select', opts: EV_TYPES })}${fi(f, 'claim', 'Claim or metric it supports', { req: true })}</div>
  <div class="np-sh"><span class="np-n" aria-hidden="true">3</span><h2 class="h3">Where it belongs</h2></div>
  ${spaces.length ? fi(f, 'link', 'Link to', { type: 'select', req: true, ph: 'Select a Circle, Rope Team or ' + WL(), value: UI.p.link || '', opts: spaces.map(s => [s.id, (byId('circles', s.id) ? 'Circle' : byId('ropes', s.id) ? 'Rope Team' : WL()) + ' · ' + s.name + (spaceProject(s.id) ? ' — ' + spaceProject(s.id).title : '')]), help: 'Linked by reference, not copied.' }) : banner('info', '', 'Join a Circle, Rope Team or ' + WL() + ' to link evidence.')}
- <div class="f2">${fi(f, 'source', 'Source', { req: true, ph: 'e.g. Field survey' })}${fi(f, 'purpose', 'Purpose', { type: 'select', req: true, opts: ['Project evidence', 'Milestone evidence', 'Learning evidence', 'Personal learning record (not public)'], ph: 'Select', help: 'There is no public portfolio. Any audience outside the programme is a separate release decision.' })}</div>
+ <div class="f2">${fi(f, 'source', 'Source', { req: true, ph: 'e.g. Field survey' })}${fi(f, 'purpose', 'Purpose', { type: 'select', req: true, opts: EV_PURPOSES, ph: 'Select', help: 'There is no public portfolio. Any audience outside the programme is a separate release decision.' })}</div>
  ${fi(f, 'conf', 'Confidentiality', { type: 'select', req: true, value: 'Programme', opts: CONF.map(([k, m]) => [k, k + ' — ' + m]), help: 'Who can see it. Separate from the review status; you can change it later.' })}
  <div class="np-sh"><span class="np-n" aria-hidden="true">4</span><h2 class="h3">Who took part</h2></div>
  <p class="cap">A reviewer who created, contributed to, supervised or sponsored this evidence never reviews it.</p>
@@ -1245,7 +1432,7 @@ route('harvests', 'harvest', () => {
       label: 'Harvests',
       items: list,
       search: x => x.scopeName + ' ' + x.trigger + ' ' + x.state + ' ' + x.release,
-      quick: { label: 'State', options: ['Draft', 'Review', 'Approved', 'Rejected', 'Released'].filter(s => list.some(x => x.state === s)).map(s => [s, s]), test: (x, v) => x.state === v },
+      quick: { label: 'State', options: ['Draft', 'Review', 'Approved', 'Rejected', 'Released', 'Withdrawn'].filter(s => list.some(x => x.state === s)).map(s => [s, s]), test: (x, v) => x.state === v },
       filters: [
         { key: 'trigger', label: 'Trigger', options: dvOpts(list, x => x.trigger), test: (x, v) => x.trigger === v },
         { key: 'release', label: 'Release', options: dvOpts(list, x => x.release), test: (x, v) => x.release === v },
@@ -1366,6 +1553,7 @@ route('harvest', 'harvest', () => {
     `<div class="g12"><form data-f="hve" class="card c8 col hv-doc" novalidate><input type="hidden" name="id" value="${x.id}">${HV_SECTIONS.map(s => (edit ? fi('hve', s, s, { type: 'textarea', rows: 2, value: x.sections[s] }) : `<section class="hv-s"><h2 class="h3">${s}</h2><p class="hv-x">${h(x.sections[s] || '—')}</p></section>`)).join('')}${hvDissentSection(x, 'hve', edit)}${edit ? `<div class="actions"><span class="cap">Approval is a human decision; AI never approves.</span><div class="row wrap"><button class="btn btn-s" type="submit" name="act" value="save">Save edits</button>${x.state === 'Draft' ? `<button class="btn btn-s" type="submit" name="act" value="review">Send for review</button>` : ''}${!decideWhy ? `<button class="btn btn-s" type="submit" name="act" value="reject">Reject</button><button class="btn btn-p" type="submit" name="act" value="approve">Approve (human decision)</button>` : ''}</div></div>${decideWhy && comp ? `<p class="cap">${h(decideWhy[0].toUpperCase() + decideWhy.slice(1))}.</p>` : ''}` : ''}</form>
  <aside class="c4 col hv-side">${card('Contributions', 'Reflections, lessons, dissent and questions. Dissent is also kept in its own section.', x.contrib.map(c => lrow('message', h(c.t), nm(c.by))).join('') || '<p class="cap">None yet.</p>', mem && ['Draft', 'Review'].includes(x.state) ? B(ic('plus', 14) + 'Contribute', 'hvContrib', { id: x.id }) : '')}
  ${hvReleaseCard(x, comp)}
+ ${hvCorrectBtns(x)}${corrCard('harvest', x)}${lrHvCard(x)}
  ${card('Profile candidates', 'A Harvest never writes to a profile. Each participant who was a member is offered one candidate to accept, edit or reject. Dissent and disagreements are never used.', hvDone(x) && comp ? B('Offer profile candidates to participants', 'hvCand', { id: x.id }) : '<p class="cap">Available after approval.</p>')}
  ${x.state === 'Rejected' && (x.by === myId() || comp) ? card('Rejected', 'Revise contributions and redraft. The rejected version is kept.', B(ic('refresh', 14) + 'Revise and redraft', 'hvRedraft', { id: x.id }, 'btn-p btn-sm')) : ''}
  ${x.versions.length ? card('Previous versions', '', `<ol class="hv-vers">${x.versions.map(v => `<li class="cap">v${v.ver} · ${fmt(v.at)} · ${h(v.state)}</li>`).join('')}</ol>`) : ''}</aside></div>`
@@ -1477,16 +1665,17 @@ A.hvCand = d => {
     : [x.personal].filter(Boolean);
   const fresh = [...new Set(ps)].filter(p => !S.candidates.some(c => c.hv === x.id && c.pid === p));
   fresh.forEach(p => {
-    S.candidates.push({
-      id: uid('cd'),
+    S.candidates.push(candNew({
       pid: p,
       hv: x.id,
       field: 'Completed learning activity',
       value: 'Took part in ' + x.scopeName,
       source: 'Approved Learning Harvest “' + x.scopeName + '”',
+      src: { r: 'harvest', p: { id: x.id }, label: 'Learning Harvest: ' + x.scopeName },
       prov: 'Activity-derived',
-      status: 'Pending',
-    });
+      why: 'You were an active member of “' + x.scopeName + '” when its Learning Harvest was approved.',
+      unc: 'Based on membership only: it shows you took part, not what you did or how well.' + (x.ai ? ' The Harvest was AI-drafted and approved by a person.' : ''),
+    }));
     notify(p, 'A profile candidate from a Learning Harvest is waiting for your decision', 'profile', { tab: 'cand' });
   });
   audit('Harvest profile candidates offered', x.id, fresh.length + ' new · ' + (ps.length - fresh.length) + ' already offered');
@@ -1558,7 +1747,7 @@ const dOnly = s => (s ? String(s).slice(0, 10) : '');
 const bullets = a => a.map(s => '• ' + s).join('\n');
 // Draft the Harvest from the room's records. Nothing private from the Purpose Compass is copied into shared sections.
 function hvCompile(x, pid) {
-  const live = (x.tasks || []).filter(k => !['Proposed', 'Declined'].includes(k.status));
+  const live = (x.tasks || []).filter(k => !['Proposed', 'Declined', 'Cancelled'].includes(k.status));
   const done = live.filter(k => k.status === 'Done');
   // a shared Harvest names only Programme-level, active evidence; restricted items are counted, not named
   const evAll = roomEvidence(x).filter(e => e.lifecycle !== 'Withdrawn');
@@ -1708,6 +1897,7 @@ function hv2View(x, mem, comp, edit) {
  ${card('Profile evolution', 'Suggested from the approved Harvest. Never applied automatically.', !hvDone(x) ? '<p class="cap">Identified when the Harvest is approved. The person reviews each suggestion and approves or rejects it.</p>' : subj ? (mineEvo.length ? `<p>${pend.length ? `<b>${pend.length}</b> waiting for your review` : 'All reviewed'} · ${mineEvo.filter(e => e.status === 'Approved').length} approved · ${mineEvo.filter(e => e.status === 'Rejected').length} rejected</p>` : '<p class="cap">No profile changes were identified.</p>') : `<p class="cap">${allEvo.length} suggestion${allEvo.length === 1 ? '' : 's'} offered to ${nm(x.subject)} · ${pend.length} awaiting their decision. Only they can approve.</p>`, subj && mineEvo.length ? L(pend.length ? 'Review profile changes' : 'See decisions', 'profile', { tab: 'evo' }, 'btn btn-p btn-sm') : '')}
  ${card('Contributions', 'Reflections, lessons, dissent and questions. Dissent is also kept in its own section.', x.contrib.map(c => lrow('message', h(c.t), nm(c.by))).join('') || '<p class="cap">None yet.</p>', mem && ['Draft', 'Review'].includes(x.state) ? B(ic('plus', 14) + 'Contribute', 'hvContrib', { id: x.id }) : '')}
  ${hvReleaseCard(x, comp)}
+ ${hvCorrectBtns(x)}${corrCard("harvest", x)}${lrHvCard(x)}
  ${x.state === 'Rejected' && (x.by === myId() || comp) ? card('Rejected', 'Revise and redraft. The rejected version is kept.', B(ic('refresh', 14) + 'Revise and redraft', 'hvRedraft', { id: x.id }, 'btn-p btn-sm')) : ''}
  ${x.versions.length ? card('Previous versions', '', `<ol class="hv-vers">${x.versions.map(v => `<li class="cap">v${v.ver} · ${fmt(v.at)} · ${h(v.state)}</li>`).join('')}</ol>`) : ''}</aside>`;
   const evoMine = hvDone(x) && subj && pend.length ? `<div class="c12">${banner('warn', pend.length + ' suggested profile change' + (pend.length > 1 ? 's are' : ' is') + ' waiting for your review', 'Identified from this approved Harvest. Nothing has been applied: review each one and approve or reject it.<span class="row wrap hv2-evo-a">' + L('Review profile changes', 'profile', { tab: 'evo' }, 'btn btn-p btn-sm') + '</span>')}</div>` : '';
@@ -1763,5 +1953,209 @@ F.hv2 = d => {
           ? 'Harvest rejected. The version is kept.'
           : 'Saved. The previous version is kept.',
   );
+  ok();
+};
+
+// ---------- JF-91 (CAP-08 / CAP-09 / CAP-20): correction and withdrawal propagation ----------
+// When an evidence item or a Learning Harvest is corrected or withdrawn, a linked Correction/Supersession record is
+// created. It names the source version, what replaced it (if anything) and every derivative that relied on it, and
+// marks each derivative so it is not reused unchanged. Nothing is deleted: the source keeps its earlier versions and
+// history, and the audit trail is never rewritten.
+//
+// Current derivative references in the prototype:
+//  · profile change candidates (S.candidates: .ev / .evs / .hv) and Harvest profile-evolution suggestions (S.evolution: .hv)
+//  · profile claims accepted from them (S.claims: .from), which Match Briefs and collaborator matches reuse
+//  · release grants and open release requests (evidence .cleared and S.releases; Harvest .cleared)
+//  · SpaceLink references to a Harvest (S.links[].refs)
+//  · milestones, deliverables (tasks) and pathway steps that use the evidence
+//  · past exports that included it (S.exports, the export register)
+//  · search / AI retrieval indexes: none — Ask PHOENIX answers from fixed guidance, and list search filters live
+const CORR_INDEX_NOTE = 'None in this prototype: Ask PHOENIX answers from fixed guidance and never retrieves evidence or Harvests, and list search filters records live. A production search or AI index must drop or flag this source version.';
+const corrSrc = (kind, id) => (kind === 'harvest' ? byId('harvests', id) : byId('evidence', id));
+const corrFor = (kind, id) => (S.corrections || []).filter(c => c.kind === kind && c.src === id);
+const corrLabel = c => (c.action === 'Withdrawal' ? 'Withdrawn' : 'Corrected');
+// Every derivative of a source, found by its stored references.
+function corrDerivatives(kind, x) {
+  const id = x.id;
+  const fromEv = c => kind === 'evidence' && (c.ev === id || (c.evs || []).includes(id));
+  const cands = (S.candidates || []).filter(c => (kind === 'harvest' ? c.hv === id : fromEv(c)));
+  const evo = kind === 'harvest' ? (S.evolution || []).filter(s => s.hv === id) : [];
+  const fromIds = [...cands, ...evo].map(c => c.id);
+  const claims = (S.claims || []).filter(c => c.state !== 'Revoked' && (fromIds.includes(c.from) || (kind === 'evidence' && c.ev === id)));
+  const grants = x.cleared || [];
+  const reqs = kind === 'evidence' ? (S.releases || []).filter(r => r.ev === id && RR_OPEN.includes(r.status)) : [];
+  const links = kind === 'harvest' ? (S.links || []).filter(l => (l.refs || []).some(r => r.kind === 'harvest' && r.id === id)) : [];
+  const deps = [];
+  if (kind === 'evidence') {
+    S.rooms.forEach(rm => {
+      (rm.tasks || []).filter(k => (k.evidence || []).includes(id)).forEach(k => deps.push({ type: 'Deliverable', obj: k, label: rm.name + ' · ' + k.t, owners: [k.owner, rm.lead] }));
+      (rm.milestones || []).filter(m => m.evidence === id || (m.evs || []).includes(id) || (typeof msItems === 'function' && msItems(m).some(it => it.ev === id))).forEach(m => deps.push({ type: 'Milestone', obj: m, label: rm.name + ' · ' + m.t, owners: [rm.lead] }));
+    });
+    (S.pathways || []).forEach(p => (p.steps || []).filter(s => s.priorEv === id).forEach(s => deps.push({ type: 'Pathway step', obj: s, label: p.name + ' · ' + s.t, owners: [p.pid, p.reviewer] })));
+  }
+  const exps = (S.exports || []).filter(xp => (xp.items || []).some(it => it.kind === kind && it.id === id));
+  // JF-92: learning reused by reference elsewhere
+  const lrs = kind === 'harvest' ? (S.learningRefs || []).filter(r => r.hv === id && r.state === 'Active') : [];
+  return { cands, evo, claims, grants, reqs, links, deps, exps, lrs };
+}
+// Creates the Correction/Supersession record, marks every derivative and tells the people responsible for them.
+function corrCreate(kind, x, action, reason, fromVer, toVer) {
+  S.corrections = S.corrections || [];
+  const c = { id: uid('cr'), kind, src: x.id, title: kind === 'harvest' ? x.scopeName : x.title, action, reason, fromVer, toVer: toVer || null, by: myId(), at: now(), affected: {}, notified: [], indexes: CORR_INDEX_NOTE };
+  const d = corrDerivatives(kind, x);
+  const word = action === 'Withdrawal' ? 'withdrawn' : 'corrected';
+  const tell = new Set();
+  const srcName = (kind === 'harvest' ? 'Learning Harvest “' : 'evidence “') + c.title + '”';
+  // suggestions not yet decided can no longer be accepted
+  c.affected.suggestions = [...d.cands, ...d.evo]
+    .filter(s => ['Pending', 'Deferred'].includes(s.status))
+    .map(s => {
+      s.status = 'Withdrawn — source ' + word;
+      s.corr = c.id;
+      tell.add(s.pid);
+      return { id: s.id, pid: s.pid, label: s.field + ': ' + (s.value || s.proposed || (s.add || []).join(', ')), state: s.status };
+    });
+  // accepted claims are kept but need their owner's review before they are reused (Match Briefs use Current claims only)
+  c.affected.claims = d.claims
+    .filter(cl => cl.state === 'Current' || cl.state === 'Review required')
+    .map(cl => {
+      cl.state = 'Review required';
+      cl.corr = c.id;
+      tell.add(cl.pid);
+      return { id: cl.id, pid: cl.pid, label: cl.field + ': ' + cl.value, state: 'Review required' };
+    });
+  // release grants stay on record, marked; they are already out of effect (new version, Review state or withdrawn)
+  c.affected.releases = d.grants.map(g => {
+    g.corr = c.id;
+    g.corrState = action === 'Withdrawal' ? 'Withdrawn' : 'Superseded — v' + (g.ver || fromVer) + ' was corrected';
+    return { label: (g.aud || '') + (g.named ? ' (' + g.named + ')' : '') + (g.purpose ? ' · ' + g.purpose : '') + ' · v' + (g.ver || fromVer), state: g.corrState };
+  });
+  c.affected.requests = d.reqs.map(r => {
+    r.status = 'Stopped — source ' + word;
+    r.corr = c.id;
+    [r.requester, ...(r.holders || []).map(y => y.pid)].forEach(p => p && tell.add(p));
+    return { id: r.id, label: (r.audience || r.aud) + (r.purpose ? ' · ' + r.purpose : ''), state: r.status };
+  });
+  c.affected.links = d.links.map(l => {
+    (l.refs || []).filter(r => r.kind === 'harvest' && r.id === x.id).forEach(r => (r.corr = c.id));
+    tell.add(l.created_by);
+    return { id: l.id, label: objName(l.source_id) + ' → ' + objName(l.target_id), state: 'Review required' };
+  });
+  c.affected.dependents = d.deps.map(dp => {
+    (dp.obj.srcReview = dp.obj.srcReview || []).push(c.id);
+    dp.owners.filter(Boolean).forEach(p => tell.add(p));
+    return { type: dp.type, label: dp.label, state: 'Review required' };
+  });
+  c.affected.exports = d.exps.map(xp => {
+    xp.state = 'Review required';
+    (xp.corr = xp.corr || []).push(c.id);
+    tell.add(xp.by);
+    return { id: xp.id, by: xp.by, at: xp.at, what: xp.what, state: 'Review required' };
+  });
+  c.affected.learning = d.lrs.map(r => {
+    r.state = 'Review required';
+    r.corr = c.id;
+    tell.add(r.acceptedBy);
+    return { id: r.id, label: objName(r.to) + ' · v' + r.ver, state: 'Review required' };
+  });
+  tell.delete(myId());
+  c.notified = [...tell];
+  c.notified.forEach(p => notify(p, `The ${srcName} was ${word} (v${fromVer}${toVer ? ' → v' + toVer : ''}). Something of yours that relied on it needs review: ${reason}`, kind === 'harvest' ? 'harvest' : 'evidence', { id: x.id }));
+  S.corrections.push(c);
+  (x.history = x.history || []).push({ at: today(), by: myId(), dim: 'Correction', t: `${action} record ${c.id}: v${fromVer}${toVer ? ' superseded by v' + toVer : ' withdrawn'} — ${reason}. ${corrCount(c)}` });
+  audit(action === 'Withdrawal' ? 'Source withdrawn — propagation' : 'Source corrected — propagation', x.id, c.id + ' · ' + corrCount(c));
+  return c;
+}
+const corrCount = c => {
+  const a = c.affected;
+  const n = [['claim', a.claims], ['suggestion', a.suggestions], ['release', a.releases], ['release request', a.requests], ['space link', a.links], ['learning reference', a.learning], ['dependent record', a.dependents], ['export', a.exports]]
+    .filter(([, l]) => (l || []).length)
+    .map(([w, l]) => l.length + ' ' + w + (l.length > 1 ? 's' : ''));
+  return n.length ? 'Marked: ' + n.join(', ') + '.' : 'No derivatives found.';
+};
+// The Correction/Supersession records of a source, with everything they marked.
+function corrCard(kind, x) {
+  const cs = corrFor(kind, x.id);
+  if (!cs.length) return '';
+  const sec = (t, list, f) => ((list || []).length ? `<p class="lbl">${t}</p><ul class="cap">${list.map(i => '<li>' + f(i) + '</li>').join('')}</ul>` : '');
+  return card(
+    'Corrections and supersession',
+    'Each record names the source version, what replaced it and every derivative it marked. Nothing is deleted.',
+    cs
+      .map(c => {
+        const a = c.affected;
+        return `<div class="col fgap" style="padding:8px 0;border-top:1px solid var(--line,#e5e7eb)"><span class="row wrap" style="gap:6px">${pill(corrLabel(c), c.action === 'Withdrawal' ? 'p-red' : 'p-amber')}<b>v${c.fromVer}${c.toVer ? ' → v' + c.toVer : ' withdrawn'}</b><span class="cap">${fmt(c.at)} · ${nm(c.by)} · ${h(c.id)}</span></span><p class="cap">${h(c.reason)}</p>${sec('Claims', a.claims, i => nm(i.pid) + ' · ' + h(i.label) + ' — ' + h(i.state))}${sec('Profile suggestions', a.suggestions, i => nm(i.pid) + ' · ' + h(i.label) + ' — ' + h(i.state))}${sec('Releases', a.releases, i => h(i.label) + ' — ' + h(i.state))}${sec('Release requests', a.requests, i => h(i.label) + ' — ' + h(i.state))}${sec('Space links', a.links, i => h(i.label) + ' — ' + h(i.state))}${sec('Learning reused elsewhere', a.learning, i => h(i.label) + ' — ' + h(i.state))}${sec('Dependent records', a.dependents, i => h(i.type) + ' · ' + h(i.label) + ' — ' + h(i.state))}${sec('Past exports', a.exports, i => h(i.what) + ' by ' + nm(i.by) + ' on ' + fmt(i.at) + ' — ' + h(i.state))}<p class="lbl">Search / AI retrieval indexes</p><p class="cap">${h(c.indexes)}</p><p class="cap">Notified: ${c.notified.map(nm).join(', ') || 'nobody else affected'}</p></div>`;
+      })
+      .join(''),
+  );
+}
+// ---- evidence: Correct (approved evidence). The corrected version goes back to review; the old one is Superseded.
+const evCorrectable = e => !!e && e.owner === myId() && e.lifecycle === 'Active' && e.review === 'Approved';
+A.evCorrect = d => {
+  const e = byId('evidence', d.id);
+  clearF('evcr');
+  UI.form.evcr = { title: e.title, type: e.type, claim: e.claim || '', source: e.source || '' };
+  modal('Correct this evidence', () => `<form data-f="evcr" class="col ev-form" novalidate>${errSum('evcr')}<input type="hidden" name="id" value="${e.id}">${banner('warn', 'A correction creates version v' + (evVer(e) + 1), 'Version v' + evVer(e) + ' is kept as Superseded. The corrected version goes back to review. Claims, releases and exports that relied on v' + evVer(e) + ' are marked for review and their owners are told.')}${fi('evcr', 'why', 'What was wrong', { type: 'textarea', rows: 3, req: true, max: 1000, ph: 'e.g. the pilot covered 25 streets, not 40' })}${fi('evcr', 'title', 'Title', { req: true, max: 120 })}<div class="f2">${fi('evcr', 'type', 'Evidence type', { type: 'select', req: true, opts: EV_TYPES })}${fi('evcr', 'claim', 'Claim or metric it supports', { req: true })}</div>${fi('evcr', 'source', 'Source', { req: true })}<div class="actions">${B('Cancel', 'closeM')}<button class="btn btn-p" type="submit">Save correction and resubmit</button></div></form>`);
+};
+F.evcr = d => {
+  if (!validate('evcr', d, { why: ['req'], title: ['req'], type: ['req'], claim: ['req'], source: ['req'] })) return render();
+  const e = byId('evidence', d.id);
+  const from = evVer(e);
+  (e.versions = e.versions || []).push({ ver: from, at: today(), state: 'Superseded', title: e.title, type: e.type, claim: e.claim, source: e.source, review: e.review, level: e.level });
+  Object.assign(e, { title: d.title.trim(), type: d.type, claim: d.claim.trim(), source: d.source.trim(), ver: from + 1 });
+  evHist(e, 'Version', 'v' + from, 'v' + e.ver, 'corrected by the owner: ' + d.why.trim() + ' (v' + from + ' superseded)');
+  evHist(e, 'Review', e.review, 'Submitted', 'the corrected version needs review');
+  evHist(e, 'Evidence Support', e.level, 'E0', 'set again at review');
+  Object.assign(e, { review: 'Submitted', level: 'E0', limits: '', reviewer: null });
+  corrCreate('evidence', e, 'Correction', d.why.trim(), from, e.ver);
+  e.release = evRelStr(e);
+  evAssign(e, 'corrected version');
+  UI.modal = null;
+  clearF('evcr');
+  toast('Correction saved as v' + e.ver + ' and sent for review. Derivatives of v' + from + ' are marked for review.');
+  ok();
+};
+// ---- Learning Harvest: Correct (reopens a new version in Review) and Withdraw, on an approved or released Harvest.
+const hvCorrectable = x => !!x && hvDone(x) && (x.by === myId() || hvCompleter(x));
+const hvCorrectBtns = x =>
+  hvCorrectable(x)
+    ? card('Correct or withdraw', 'Found an error after approval? Correcting opens a new version for review; withdrawing stops it counting anywhere. Earlier versions are kept, and anything that relied on this Harvest is marked for review.', `<div class="row wrap">${B(ic('refresh', 14) + 'Correct', 'hvCorrect', { id: x.id, v: 'correct' })}${B('Withdraw', 'hvCorrect', { id: x.id, v: 'withdraw' })}</div>`)
+    : x.state === 'Withdrawn'
+      ? card('Withdrawn', '', '<p class="cap">This Learning Harvest was withdrawn. It no longer counts in any release, link or profile suggestion. Its versions and history are kept.</p>')
+      : '';
+A.hvCorrect = d => {
+  const x = byId('harvests', d.id);
+  clearF('hvcr');
+  const wd = d.v === 'withdraw';
+  modal(wd ? 'Withdraw this Learning Harvest' : 'Correct this Learning Harvest', () => `<form data-f="hvcr" class="col prj-dlg" novalidate>${errSum('hvcr')}<input type="hidden" name="id" value="${x.id}"><input type="hidden" name="v" value="${wd ? 'withdraw' : 'correct'}">${banner('warn', wd ? 'Version v' + x.ver + ' is withdrawn' : 'A correction opens version v' + (x.ver + 1) + ' for review', (wd ? 'It stops counting anywhere. ' : 'Version v' + x.ver + ' is kept. The new version goes back to Review and needs approval again. ') + 'Claims, profile suggestions, releases, space links and exports that relied on it are marked for review and their owners are told.')}${fi('hvcr', 'why', wd ? 'Why it is withdrawn' : 'What was wrong', { type: 'textarea', rows: 3, req: true, max: 1000, ph: 'e.g. the pilot finding on bus-stop shade was disproved by the second survey' })}<div class="actions">${B('Cancel', 'closeM')}<button class="btn btn-p" type="submit">${wd ? 'Withdraw' : 'Reopen for correction'}</button></div></form>`);
+};
+F.hvcr = d => {
+  if (!validate('hvcr', d, { why: ['req'] })) return render();
+  const x = byId('harvests', d.id);
+  const wd = d.v === 'withdraw';
+  const from = x.ver;
+  x.versions = x.versions || [];
+  x.versions.push({ ver: from, at: today(), state: (wd ? 'Withdrawn' : 'Superseded') + ' (was ' + x.state + ')', sections: { ...(x.sections || {}) }, dissent: (x.dissent || []).length });
+  if (wd) x.state = 'Withdrawn';
+  else {
+    x.ver = from + 1;
+    x.state = 'Review';
+    S.assign.filter(a => a.ctx === ctxId() && roleBase(a.role) === 'F' && a.pid !== myId()).forEach(a => notify(a.pid, 'Corrected Harvest ready for review: ' + x.scopeName, 'harvest', { id: x.id }));
+  }
+  corrCreate('harvest', x, wd ? 'Withdrawal' : 'Correction', d.why.trim(), from, wd ? null : x.ver);
+  x.release = hvRelStr(x);
+  UI.modal = null;
+  clearF('hvcr');
+  toast(wd ? 'Harvest withdrawn. Its derivatives are marked for review.' : 'Reopened as v' + x.ver + ' in Review. Derivatives of v' + from + ' are marked for review.');
+  ok();
+};
+// ---- a claim marked for review: its owner keeps it after checking it, or corrects or revokes it as usual
+A.claimReconfirm = d => {
+  const c = byId('claims', d.id);
+  c.state = 'Current';
+  c.reconfirmed = { at: now(), corr: c.corr };
+  if (typeof bumpVer === 'function') bumpVer('Reviewed after a source correction and kept: ' + c.field + ': ' + c.value, 'User reviewed', c.prov);
+  audit('Claim kept after source correction', c.id, c.corr || '');
+  toast('Kept. It can be reused again.');
   ok();
 };
