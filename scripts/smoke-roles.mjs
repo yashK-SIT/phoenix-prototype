@@ -125,6 +125,21 @@ async function main() {
   }
 
   try {
+    await stepTypesSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-25 step types and statuses: ' + e.message);
+  }
+  try {
+    await introRoutesSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-44 introduction routes: ' + e.message);
+  }
+  try {
+    await nextStepSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-27 deterministic next step: ' + e.message);
+  }
+  try {
     await priorEvidenceSmoke(page, fails, ok);
   } catch (e) {
     fails.push('JF-26 prior evidence: ' + e.message);
@@ -177,6 +192,377 @@ async function main() {
     process.exit(1);
   }
   console.log('\nAll role sidebar smokes passed.');
+}
+
+// JF-25 (CAP-03 / CAP-20) acceptance matrix. Demo pathway pw5 (Daniel Kim, p9): 1 Orientation (Mandatory, Completed),
+// 2 Facilitation fundamentals (Mandatory, prior-evidence eligible, Pending review), 3 AI support module (Optional,
+// Skipped), 4 Safeguarding (Conditional on "work involves minors", Governance / Safety), 5 Facilitate one Circle
+// (Mandatory, needs 1, 2 and 4, available from 15 Nov 2026, Reviewer checks it).
+//   M1 Type is stored separately from status; status is always derived.
+//   M2 Mandatory cannot be skipped.            M3 Optional may be skipped (and the skip undone).
+//   M4 Governance / Safety cannot be skipped, and cannot be made Optional in the editor.
+//   M5 Conditional applies only when its rule is true (unanswered → Blocked with the question; No → Not applicable).
+//   M6 Blocked shows a reason and a next action, on screen.
+//   M7 Skipped and replaced steps remain in history when a changed version replaces the pathway.
+async function stepTypesSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-25: ' + m);
+  await demoLogin(page, 'p9'); // fresh demo data; the participant
+
+  let r = await page.evaluate(() => {
+    const p = byId('pathways', 'pw5');
+    const runtime = Object.values(PW_S);
+    return {
+      types: p.steps.every((s) => PW_TYPES.includes(s.type)),
+      noStoredStatus: p.steps.every((s) => !runtime.includes(s.type) && (!s.st || ['Skipped', 'Satisfied by prior evidence', 'Not applicable'].includes(s.st))),
+      derived: p.steps.map((s, i) => pwStepState(p, i).st),
+    };
+  });
+  chk(r.types && r.noStoredStatus && r.derived.every((x) => !!x), 'M1 step type is stored separately; status is derived (' + r.derived.join(' · ') + ')');
+
+  r = await page.evaluate(() => {
+    const p = byId('pathways', 'pw5');
+    const g = G.pwStepSet({ id: 'pw5', i: 4, v: 'skip' });
+    A.pwStepSet({ id: 'pw5', i: 4, v: 'skip' });
+    return { g, st: p.steps[4].st || '', btn: /data-v="skip"/.test(pwStepActs(p, 4)) || /data-v="skip"/.test(pwStepActs(p, 3)), optBtn: /data-v="undo"/.test(pwStepActs(p, 2)) };
+  });
+  chk(/only an open Optional step/.test(r.g) && !r.st && !r.btn && r.optBtn, 'M2 Mandatory (and Governance / Safety) step cannot be skipped: guard, action and no Skip button');
+
+  r = await page.evaluate(() => {
+    const p = byId('pathways', 'pw5');
+    const undo = G.pwStepSet({ id: 'pw5', i: 2, v: 'undo' });
+    A.pwStepSet({ id: 'pw5', i: 2, v: 'undo' });
+    const open = pwStepState(p, 2).st;
+    const skip = G.pwStepSet({ id: 'pw5', i: 2, v: 'skip' });
+    A.pwStepSet({ id: 'pw5', i: 2, v: 'skip' });
+    return { undo, open, skip, st: pwStepState(p, 2).st, log: p.activity.some((a) => /Skipped optional step 3/.test(a.t)) && p.activity.some((a) => /Re-opened step 3/.test(a.t)) };
+  });
+  chk(r.undo === true && r.open !== 'Skipped – allowed' && r.skip === true && r.st === 'Skipped – allowed' && r.log, 'M3 Optional step may be skipped and re-opened; both are logged');
+
+  r = await page.evaluate(() => {
+    const p = byId('pathways', 'pw5');
+    const s = p.steps[3];
+    const was = s.type;
+    s.type = 'Optional'; // even if data were wrong, the guard refuses
+    const g = G.pwStepSet({ id: 'pw5', i: 3, v: 'skip' });
+    A.pwStepSet({ id: 'pw5', i: 3, v: 'skip' });
+    const st = s.st || '';
+    s.type = was;
+    const d = { name: 'x', ...pwStepsToForm(pwStepsFromTpl(byId('templates', 't5'))) };
+    d.s3ty = 'Optional';
+    const valid = validate('tple', d, pwStepRules(d));
+    const e = (UI.err.tple || {}).s3ty || '';
+    clearF('tple');
+    save();
+    return { g, st, valid, e };
+  });
+  chk(/Governance \/ Safety/.test(r.g) && r.st === '' && !r.valid && /never be skipped/.test(r.e), 'M4 Governance / Safety step cannot be skipped, nor made Optional in the editor');
+
+  r = await page.evaluate(() => {
+    const p = byId('pathways', 'pw5');
+    const un = pwStepState(p, 3);
+    A.pwFact({ id: 'pw5', i: 3, v: 'no' });
+    const no = pwStepState(p, 3).st;
+    const noReq = pwRequired(p, 3);
+    A.pwFact({ id: 'pw5', i: 3, v: 'clear' });
+    A.pwFact({ id: 'pw5', i: 3, v: 'yes' });
+    const yes = pwStepState(p, 3).st;
+    const yesReq = pwRequired(p, 3);
+    A.pwFact({ id: 'pw5', i: 3, v: 'clear' });
+    return { un, no, noReq, yes, yesReq, after: pwStepState(p, 3).st };
+  });
+  chk(
+    r.un.st === 'Blocked' && /minors/.test(r.un.why) && r.no === 'Not applicable' && !r.noReq && r.yes !== 'Not applicable' && r.yesReq && r.after === 'Blocked',
+    'M5 Conditional step applies only when its rule is true (unanswered Blocked → No Not applicable → Yes required)',
+  );
+
+  // The demo participant is held at the Agreement v3 re-acceptance gate, so check the step list the Pathway page renders.
+  r = await page.evaluate(() => {
+    const p = byId('pathways', 'pw5');
+    const x = pwStepState(p, 4);
+    const el = document.createElement('div');
+    el.innerHTML = pwStepsList(p, true);
+    const ui = [...el.querySelectorAll('.pw-block')].map((n) => n.textContent).join('\n');
+    return { st: x.st, why: x.why, next: x.next, ui };
+  });
+  chk(r.st === 'Blocked' && !!r.why && !!r.next && /Reason:/.test(r.ui) && /Next action:/.test(r.ui), 'M6 Blocked step shows reason and next action on screen');
+
+  // M7: the recommending Facilitator proposes a materially changed version; the participant accepts it.
+  await switchTo(page, 'p2');
+  const nid = await page.evaluate(() => {
+    const d = { id: 'pw5', why: 'Add a short reflection after the first session', ...pwStepsToForm(byId('pathways', 'pw5').steps) };
+    d.s4r = 'Session recorded and a short reflection; a Reviewer checks it';
+    F.pwnv(d);
+    const n = S.pathways.find((x) => x.prev === 'pw5');
+    return n && n.state === PW_REC ? n.id : '';
+  });
+  await switchTo(page, 'p9');
+  r = await page.evaluate((id) => {
+    A.pwAccept({ id });
+    const o = byId('pathways', 'pw5');
+    const n = byId('pathways', id);
+    return {
+      old: o.state,
+      st: o.steps.map((s, i) => pwStepState(o, i).st),
+      why: pwStepState(o, 1).why,
+      kept: o.steps[0].done && o.steps[2].st === 'Skipped',
+      log: o.activity.some((a) => /replaced step 2 .*Pending review/.test(a.t)),
+      listed: S.pathways.filter((x) => x.pid === 'p9').map((x) => x.id).includes('pw5'),
+      cur: n.state,
+      carried: pwStepState(n, 0).st === 'Completed' && pwStepState(n, 2).st === 'Skipped – allowed',
+    };
+  }, nid);
+  chk(
+    !!nid &&
+      r.old === 'Superseded' &&
+      r.st.join('|') === 'Completed|Replaced|Skipped – allowed|Replaced|Replaced' &&
+      /continues as step 2/.test(r.why) &&
+      r.kept &&
+      r.log &&
+      r.listed &&
+      r.cur === 'Current' &&
+      r.carried,
+    'M7 skipped and replaced steps remain in history (' + (r.st || []).join(' · ') + ')',
+  );
+}
+
+// JF-44 (CAP-01 / CAP-05 / CAP-12) P0 acceptance: no contact details before both parties consent, on either route.
+//   A1 Route A: approval needs the steward's relevance and mandate checks (recorded).
+//   A2 Route A: before both consent neither party sees the other's email; after both consent, name + email only.
+//   B1 "Same approved programme" is no longer an authority basis.
+//   B2 Route B, all five checks pass (Facilitator → Mentor who share a Rope Team): invitation sent, no contact shown.
+//   B3 Invitation rights: a participant who leads nothing has none.
+//   B4 Route B, a check fails (mentor → participant whose participation is paused): a Match Brief is created for the
+//      steward, the participant is not contacted, no direct invitation exists.
+//   B5 Restrictions: an open concern between the two, or an earlier decline, stops a direct invitation; a concern
+//      raised after the invitation stops its acceptance.
+async function introRoutesSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-44: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data; Dr Asha Rao, Facilitator and steward of mb1
+
+  // A1: a new brief (Ana's interest in the GIS card); approval is refused until both checks are confirmed.
+  let r = await page.evaluate(() => {
+    const m = makeBrief('p10', 'p4', byId('cards', 'oc2'), 'Expression of interest');
+    m.blockers = []; // the checks under test, not consent blockers
+    m.steward = 'p2';
+    const before = G.mbState({ id: m.id, v: 'Awaiting consent' }) === true;
+    A.mbState({ id: m.id, v: 'Awaiting consent' });
+    const refused = m.status === 'In steward review';
+    const v1 = validate('mbap', { id: m.id }, { rel: [['req', 'x']], man: [['req', 'x']] });
+    clearF('mbap');
+    F.mbap({ id: m.id, rel: 'yes', man: 'yes' });
+    return { before, refused, v1, st: m.status, checks: m.stewardChecks, id: m.id };
+  });
+  chk(r.before && r.refused && !r.v1 && r.st === 'Awaiting consent' && r.checks && r.checks.relevance && r.checks.mandate && r.checks.by === 'p2', 'A1 Route A approval needs the steward’s relevance and mandate checks, recorded with who and when');
+
+  // A2: the brief just approved (Ana ↔ Leah). Leah views it before any consent, after her own, and after both.
+  const mbId = r.id;
+  await switchTo(page, 'p4');
+  await page.evaluate((id) => go('match', { id }), mbId);
+  await page.waitForSelector('main h1');
+  let txt = await page.locator('main').innerText();
+  const mary = await page.evaluate(() => P('p10').email); // the other party (Ana)
+  const leah = await page.evaluate(() => P('p4').email);
+  const noneBefore = !txt.includes(mary);
+  await page.evaluate((id) => A.mbConsent({ id, v: 'Consented' }), mbId);
+  await page.evaluate((id) => go('match', { id }), mbId);
+  txt = await page.locator('main').innerText();
+  const noneAfterOne = !txt.includes(mary);
+  await signInAs(page, 'p10');
+  await page.evaluate((id) => A.mbConsent({ id, v: 'Consented' }), mbId);
+  await switchTo(page, 'p4');
+  await page.evaluate((id) => go('match', { id }), mbId);
+  await page.waitForSelector('main h1');
+  txt = await page.locator('main').innerText();
+  chk(noneBefore && noneAfterOne && txt.includes(mary) && txt.includes(leah) && /name and email address only/.test(txt), 'A2 no email before both consent (not even after one); afterwards name and email only');
+
+  // B1–B3
+  await switchTo(page, 'p2');
+  r = await page.evaluate(() => ({
+    noProg: !rbSources().some(([k]) => k === 'programme') && rbAuthority('programme', 'p2', 'p3', 'c1') === null,
+    pass: rbChecks('p2', 'p3', 'c1', 'space', null, byId('cards', 'oc2')),
+    noRight: rbInviteRight('p9', 'c1'),
+  }));
+  chk(r.noProg, 'B1 “same approved programme” is no longer an authority basis');
+  chk(r.pass.length === 5 && r.pass.every((x) => x.ok) && r.pass.map((x) => x.l).join('|') === 'Valid context|Role or mandate|Invitation rights|Other-party consent|No restriction', 'B2 five checks in order, all passing for Facilitator → Mentor who share a Rope Team');
+  chk(r.noRight === '', 'B3 a participant who leads nothing has no invitation rights');
+  r = await page.evaluate(() => {
+    const cd = byId('cards', 'oc2');
+    const n = (cd.proposals || []).length;
+    F.rb({ id: 'oc2', pid: 'p3', auth: 'space' });
+    const pp = cd.proposals[n];
+    return { pp: pp && pp.status, checks: pp && pp.checks.every((x) => x.ok), id: pp && pp.id };
+  });
+  const ppId = r.id;
+  await switchTo(page, 'p3');
+  await page.evaluate(() => go('card', { id: 'oc2' }));
+  await page.waitForSelector('main h1');
+  txt = await page.locator('main').innerText();
+  const asha = await page.evaluate(() => P('p2').email);
+  chk(r.pp === 'Awaiting consent' && r.checks && /Direct collaboration \(Route B\)/.test(txt) && !txt.includes(asha), 'B2 direct invitation sent; the invited mentor sees the record but no contact details');
+
+  // B5 (acceptance re-check): a concern raised after the invitation stops its acceptance, without naming it to the
+  // invited person; closing it allows acceptance.
+  r = await page.evaluate((id) => {
+    S.incidents.push({ id: 'inJF44', by: 'p2', about: 'p3', ctx: 'c1', where: 'x', kind: 'Conduct concern', desc: 'x', state: 'Reported', timeline: [] });
+    const g1 = G.rbDecide({ c: 'oc2', id, v: 'Accepted' });
+    byId('incidents', 'inJF44').state = 'Closed';
+    const g2 = G.rbDecide({ c: 'oc2', id, v: 'Accepted' });
+    return { g1, g2 };
+  }, ppId);
+  chk(/restriction now applies/.test(r.g1) && !/concern/i.test(r.g1) && r.g2 === true, 'B5 a concern raised after the invitation stops its acceptance (the reason is not shown to the invited person); once closed, it can be accepted');
+
+  // B4: the mentor invites Mary (shared Rope Team) while her participation is paused → Match Brief, Mary not contacted.
+  r = await page.evaluate(() => {
+    const cd = byId('cards', 'oc2');
+    const n = (cd.proposals || []).length;
+    const nb = S.matches.length;
+    const nn = S.notifs.filter((x) => x.to === 'p1' || x.pid === 'p1').length;
+    F.rb({ id: 'oc2', pid: 'p1', auth: 'space' });
+    const m = S.matches[nb];
+    return {
+      direct: (cd.proposals || []).length - n,
+      brief: m && m.a === 'p3' && m.b === 'p1' && m.status === 'In steward review',
+      why: m && m.directFail && m.directFail.checks.filter((x) => !x.ok).map((x) => x.l + ': ' + x.why).join('; '),
+      notifiedMary: S.notifs.filter((x) => x.to === 'p1' || x.pid === 'p1').length - nn,
+      hash: UI.route || location.hash,
+    };
+  });
+  chk(r.direct === 0 && r.brief && /No restriction: .*paused/.test(r.why) && r.notifiedMary === 0, 'B4 a failed check creates a Match Brief for the steward; no direct invitation, the participant is not contacted (' + r.why + ')');
+
+  // B6: the restriction reason is private. The steward sees it on the brief; the inviter (a party) sees only the
+  // failed check's name, even once the brief is approved and visible to them.
+  const fbId = await page.evaluate(() => {
+    const m = S.matches.slice(-1)[0];
+    m.steward = 'p2';
+    m.blockers = [];
+    save();
+    return m.id;
+  });
+  await switchTo(page, 'p2');
+  await page.evaluate((id) => go('match', { id }), fbId);
+  await page.waitForSelector('main h1');
+  const stewardTxt = await page.locator('main').innerText();
+  await page.evaluate((id) => F.mbap({ id, rel: 'yes', man: 'yes' }), fbId);
+  await switchTo(page, 'p3');
+  await page.evaluate((id) => go('match', { id }), fbId);
+  await page.waitForSelector('main h1');
+  const partyTxt = await page.locator('main').innerText();
+  chk(/paused/.test(stewardTxt) && /No restriction/.test(partyTxt) && !/paused/.test(partyTxt), 'B6 restriction reasons are shown to the steward only; the inviting party sees just “No restriction”');
+
+  // B5: an open concern between them, and an earlier decline, each stop a new direct invitation.
+  r = await page.evaluate(() => {
+    const cd = byId('cards', 'oc2');
+    S.incidents.push({ id: 'inJF44b', by: 'p2', about: 'p3', ctx: 'c1', where: 'x', kind: 'Conduct concern', desc: 'x', state: 'Under review', timeline: [] });
+    const a = rbChecks('p2', 'p3', 'c1', 'space', null, cd).find((x) => x.k === 'res');
+    byId('incidents', 'inJF44b').state = 'Closed';
+    cd.proposals.push({ id: 'ppJF44', from: 'p2', to: 'p3', ctx: 'c1', status: 'Declined' });
+    const b = rbChecks('p2', 'p3', 'c1', 'space', null, cd).find((x) => x.k === 'res');
+    cd.proposals = cd.proposals.filter((x) => x.id !== 'ppJF44');
+    return { a: !a.ok && a.why, b: !b.ok && b.why };
+  });
+  chk(/open concern/.test(r.a) && /already declined/.test(r.b), 'B5 an open concern between them, or an earlier decline, stops a direct invitation');
+}
+
+// JF-27 (CAP-03 / CAP-20): the participant's Next Action is chosen by a fixed rule chain, never by AI.
+//   N1 Tier order on the demo data: safety / blocker → earliest due task → pending decision → pathway step → optional.
+//   N2 Tie rule: earliest due → earliest created/assigned → lowest ID; an undated task comes after every dated one.
+//   N3 With AI disabled (provider off and AI permission declined), Step 1 completed on the Pathway page →
+//      My PHOENIX shows Step 2 as the Next Action, with no AI call and no network request.
+async function nextStepSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-27: ' + m);
+  await demoLogin(page, 'p1'); // Mary Ellis, fresh demo data
+
+  let r = await page.evaluate(() => {
+    const c = naCandidates('p1');
+    const before = { tiers: c.map((x) => x.tier), first: nextAction()[0], rule: naParticipant('p1').rule };
+    // A step blocked by its condition question AND earlier steps is not a Tier 1 item; once the earlier steps are
+    // done, the question is the only blocker and becomes the Next Action (Tier 1).
+    const p = S.pathways.find((x) => x.pid === 'p1' && x.state === 'Current');
+    const q = p.steps.findIndex((s) => s.type === 'Conditional' && s.when === 'ask');
+    const saved = JSON.stringify(p.steps);
+    p.steps.forEach((s, i) => i !== q && !pwClosed(s) && Object.assign(s, { done: true, doneBy: 'p1', doneAt: now() }));
+    const after = { tiers: naCandidates('p1').map((x) => x.tier), first: nextAction()[0], rule: naParticipant('p1').rule, only: pwStepState(p, q).all.map((b) => b.code).join() };
+    p.steps = JSON.parse(saved);
+    return { before, after };
+  });
+  const sorted = (a) => a.every((t, i) => !i || a[i - 1] <= t);
+  chk(
+    sorted(r.before.tiers) && [2, 3, 4, 5].every((t) => r.before.tiers.includes(t)) && !r.before.tiers.includes(1) && r.before.rule === 'Earliest due required task' &&
+      sorted(r.after.tiers) && r.after.tiers[0] === 1 && r.after.only === 'cond' && r.after.rule === 'Safety / blocker' && /Answer a question/.test(r.after.first),
+    'N1 tier order safety/blocker → due task → decision → pathway step → optional (' + r.after.tiers.join(' ') + '; before prerequisites: ' + r.before.tiers.join(' ') + ')',
+  );
+
+  r = await page.evaluate(() => {
+    const { x } = myTasks('p1')[0];
+    const base = { owner: 'p1', status: 'To do', prio: 'Low', desc: '', by: 'p10' };
+    const mk = (id, due, at, t) => ({ ...base, id, key: 900, t, due, log: [{ at, by: 'p10', t: 'Created' }] });
+    const before = x.tasks.slice();
+    // all four share an early due date except the undated one; times and IDs decide the rest
+    x.tasks.push(mk('tkZ9', '2026-01-01', '2026-01-01T08:00', 'Tie A earliest time'), mk('tkZ1', '2026-01-01', '2026-01-01T09:00', 'Tie B later time, lower ID'), mk('tkZ5', '2026-01-01', '2026-01-01T09:00', 'Tie C same time, higher ID'), mk('tkZ0', '', '2025-01-01T08:00', 'Undated'));
+    const t2 = naCandidates('p1').filter((c) => c.tier === 2).map((c) => c.id);
+    x.tasks = before;
+    return t2;
+  });
+  const iA = r.indexOf('tkZ9'), iB = r.indexOf('tkZ1'), iC = r.indexOf('tkZ5'), iU = r.indexOf('tkZ0');
+  chk(iA === 0 && iB === 1 && iC === 2 && iU === r.length - 1, 'N2 tie rule: due date → created time → record ID; undated last (' + r.join(' ') + ')');
+
+  // N3: a clean, accepted pathway (template “Climate project foundations”: step 2 needs step 1); AI disabled.
+  r = await page.evaluate(() => {
+    const pid = 'p1';
+    window.__ai = 0;
+    window.__net = 0;
+    const ac = adapterCall;
+    adapterCall = (id, o) => (id === 'ai' && window.__ai++, ac(id, o));
+    const fe = window.fetch;
+    window.fetch = (...a) => (window.__net++, fe(...a));
+    adapter('ai').status = 'Unavailable';
+    S.settings.aiAvailable = false;
+    S.consents[pid] = S.consents[pid] || { history: [] };
+    S.consents[pid].ai = 'Declined';
+    // keep only the scenario: no other higher-tier items for Mary
+    S.pathways.filter((p) => p.pid === pid).forEach((p) => (p.state = 'Declined'));
+    S.matches = S.matches.filter((m) => m.a !== pid && m.b !== pid);
+    S.releases = [];
+    S.candidates = S.candidates.filter((c) => c.pid !== pid);
+    S.rooms.forEach((x) => (x.tasks || []).forEach((k) => k.owner === pid && (k.status = 'Done')));
+    S.circles.forEach((c) => (c.polls || []).forEach((p) => (p.status = 'Closed')));
+    S.ropes.forEach((rt) => (rt.reviews || []).forEach((v) => v.by === pid && (v.status = 'Addressed')));
+    S.projects.forEach((p) => p.owner === pid && p.status === 'Clarification requested' && (p.status = 'Submitted'));
+    S.projects.forEach((p) => isSpP(p) && spSide(p) && (p.sponsor = null)); // no sponsor-project decisions (Tier 3)
+    const left = naCandidates(pid).filter((c) => c.tier < 4).map((c) => c.act[0]);
+    if (left.length) throw new Error('N3 setup left higher-tier items: ' + left.join('; '));
+    const tpl = byId('templates', 't1');
+    S.pathways.push({ id: 'pwJF27', pid, ctx: ctxId(), name: tpl.name, tpl: 't1', tplVer: 1, ver: 1, mode: '1 · Pre-approved template', state: 'Current', by: 'p2', byRole: 'Facilitator', proposedAt: now(), acceptedAt: now(), acceptedBy: pid, facts: {}, steps: pwStepsFromTpl(tpl), activity: [] });
+    save();
+    return { ai: purposeOn('ai', pid) || adapterUp('ai'), first: nextAction()[0] };
+  });
+  chk(r.ai === false && r.first === 'Complete step 1 of your pathway', 'N3 setup: AI disabled; Next Action is step 1');
+  // Mary's demo account is held at the Agreement v3 re-acceptance gate: she accepts it first, as a participant would.
+  await page.evaluate(() => go('pathway'));
+  if (await page.locator('form[data-f="agr"]').count()) {
+    await page.check('form[data-f="agr"] input[name="a1"]');
+    await page.click('form[data-f="agr"] button[type="submit"]');
+    await page.evaluate(() => go('pathway'));
+  }
+  await page.click('button[data-a="pwStep"][data-id="pwJF27"][data-i="0"]');
+  await page.waitForSelector('form[data-f="pws"]');
+  await page.fill('form[data-f="pws"] textarea[name="note"]', 'Joined the Ward 7 Circle.');
+  await page.click('form[data-f="pws"] button[type="submit"]');
+  await page.evaluate(() => go('home'));
+  await page.waitForSelector('#hm-next-t');
+  r = await page.evaluate(() => ({
+    done: !!byId('pathways', 'pwJF27').steps[0].done,
+    st2: pwStepState(byId('pathways', 'pwJF27'), 1).st,
+    title: document.querySelector('#hm-next-t').textContent,
+    body: document.querySelector('.hm-next').textContent,
+    rule: naParticipant('p1').rule,
+    ai: window.__ai,
+    net: window.__net,
+  }));
+  chk(
+    r.done && r.st2 === 'Available' && r.title === 'Complete step 2 of your pathway' && r.body.includes('Define and submit a project') && r.rule === 'Accepted pathway step' && r.ai === 0 && r.net === 0,
+    `N3 step 1 complete → My PHOENIX shows step 2 with AI disabled (AI calls ${r.ai}, network ${r.net})`,
+  );
 }
 
 // JF-26 (CAP-03 / CAP-08): prior approved evidence satisfies a step only where the template permits it and a Reviewer

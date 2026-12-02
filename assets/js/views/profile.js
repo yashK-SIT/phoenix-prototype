@@ -1672,8 +1672,15 @@ const pwStepDone = (s) =>
 const PW_TYPES = ["Mandatory", "Optional", "Conditional"];
 const PW_RULE_DEF = "Mark complete with a short note";
 const PW_TY_C = { Mandatory: "p-navy", Optional: "p-grey", Conditional: "p-purple" };
-const PW_S = { LOCKED: "Locked", NOT_STARTED: "Not started", AVAILABLE: "Available", PROGRESS: "In progress", PENDING: "Pending review", DONE: "Completed", PRIOR: "Satisfied by prior evidence", SKIP: "Skipped – allowed", NA: "Not applicable", BLOCKED: "Blocked" };
-const PW_ST_C = { Completed: "p-green", "Satisfied by prior evidence": "p-green", "Skipped – allowed": "p-grey", "Not applicable": "p-grey", Available: "p-teal", "Not started": "p-grey", "In progress": "p-teal", "Pending review": "p-amber", Blocked: "p-red", Locked: "p-grey" };
+const PW_S = { LOCKED: "Locked", NOT_STARTED: "Not started", AVAILABLE: "Available", PROGRESS: "In progress", PENDING: "Pending review", DONE: "Completed", PRIOR: "Satisfied by prior evidence", SKIP: "Skipped – allowed", NA: "Not applicable", BLOCKED: "Blocked", REPLACED: "Replaced" };
+const PW_ST_C = { Completed: "p-green", "Satisfied by prior evidence": "p-green", "Skipped – allowed": "p-grey", "Not applicable": "p-grey", Available: "p-teal", "Not started": "p-grey", "In progress": "p-teal", "Pending review": "p-amber", Blocked: "p-red", Locked: "p-grey", Replaced: "p-grey" };
+// JF-25 · CAP-03 / CAP-20. Step TYPE (design time) is one requirement type — Mandatory, Optional or Conditional — plus
+// two type markers a step may also carry: Governance / Safety (gov) and Prior-evidence eligible (prior). A gov step
+// is never Optional, never skipped and never satisfied by prior evidence. STATUS is always derived (pwStepState).
+const PW_GOV_T = "Governance / Safety";
+const PW_PRIOR_T = "Prior-evidence eligible";
+const pwTypePills = (s) =>
+  pill(s.type || "Mandatory", PW_TY_C[s.type] || "p-navy") + (s.gov ? pill(PW_GOV_T, "p-red") : "") + (pwPriorOk(s) ? pill(PW_PRIOR_T, "p-teal") : "");
 const PW_CLOSED = [PW_S.DONE, PW_S.PRIOR, PW_S.SKIP, PW_S.NA];
 const PW_OPEN = [PW_S.AVAILABLE, PW_S.NOT_STARTED, PW_S.PROGRESS];
 // Deterministic conditions: each is explicit stored data that can be tested. AI never decides whether a step applies.
@@ -1721,6 +1728,8 @@ const pwClosed = (s) => !!s && (!!s.done || ["Satisfied by prior evidence", "Ski
 const pwRequired = (p, i) => p.steps[i].type === "Mandatory" || (p.steps[i].type === "Conditional" && pwCond(p, i) !== false);
 // Keep "Not applicable" in step with the condition (facts can change; role conditions follow the participant's roles).
 function pwSync(p) {
+  // A replaced (superseded) pathway is history: its step statuses are frozen as they were when it was replaced.
+  if (!p || p.state === "Superseded") return;
   (p.steps || []).forEach((s, i) => {
     if (s.type !== "Conditional" || s.done) return;
     const c = pwCond(p, i);
@@ -1766,6 +1775,8 @@ function pwRaw(p, i) {
   if (s.done) return { st: PW_S.DONE, why: "" };
   if (s.st === "Satisfied by prior evidence") return { st: PW_S.PRIOR, why: "" };
   if (s.st === "Skipped") return { st: PW_S.SKIP, why: "Optional step skipped by the participant" };
+  // JF-25: a step still open when its pathway was replaced keeps its place in history as Replaced.
+  if (s.replaced || (p.state === "Superseded" && !pwClosed(s))) return { st: PW_S.REPLACED, why: pwReplacedTxt(p, s) };
   if (s.type === "Conditional" && pwCond(p, i) === false) return { st: PW_S.NA, why: pwWhenTxt(s) + " — the answer is No" };
   if (!pwActive(p)) return { st: PW_S.LOCKED, why: "Steps open only after the participant accepts the pathway.", next: p.state === PW_REC ? "Accept the pathway" : "Wait until the pathway is approved and accepted" };
   if (s.pend) return { st: PW_S.PENDING, why: s.pend.kind === "prior" ? "Prior evidence is waiting for a Reviewer to confirm it meets this step." : "The completion is waiting for a Reviewer to check it.", next: "Await Reviewer decision" };
@@ -1777,6 +1788,29 @@ function pwRaw(p, i) {
 function pwNext(p) {
   if (!p || !p.steps) return -1;
   return p.steps.findIndex((s, i) => pwRequired(p, i) && [PW_S.AVAILABLE, PW_S.PROGRESS].includes(pwRaw(p, i).st));
+}
+// JF-25: why a step shows Replaced — when, by which pathway, its status then, and where it continues.
+function pwReplacedTxt(p, s) {
+  const r = s.replaced || {};
+  const np = byId("pathways", r.by || p.replacedBy) || S.pathways.find((x) => x.prev === p.id && x.state !== PW_REC && x.state !== "Declined");
+  const at = r.at || p.replacedAt;
+  const k = np ? np.steps.findIndex((y) => y.t.trim().toLowerCase() === s.t.trim().toLowerCase()) : -1;
+  return (
+    "Replaced" + (at ? " on " + fmt(at) : "") + (np ? ` when “${np.name}”${np.ver > 1 ? " version " + np.ver : ""} became current` : " by a newer pathway") + "." +
+    (r.was ? ` It was ${r.was} at that time.` : "") +
+    (np ? (k >= 0 ? ` It continues as step ${k + 1} there.` : " The newer pathway has no matching step.") : "") +
+    " Kept in history; nothing was deleted."
+  );
+}
+// JF-25: replace the current pathway with a newer one. It stays in history as Superseded; every step still open is
+// marked Replaced with when, by which pathway and its status at that time. Closed steps (Completed, Skipped – allowed,
+// Satisfied by prior evidence, Not applicable) keep their status. Nothing is deleted.
+function pwSupersede(x, p, how) {
+  const at = now();
+  const open = x.steps.map((s, i) => [s, i, pwStepState(x, i).st]).filter(([s]) => !pwClosed(s) && !s.replaced);
+  open.forEach(([s, , was]) => (s.replaced = { at, by: p.id, was }));
+  Object.assign(x, { state: "Superseded", replacedBy: p.id, replacedAt: at });
+  pwLog(x, `Superseded when “${p.name}”${p.ver > 1 ? " version " + p.ver : ""} ${how}` + (open.length ? ` — replaced ${open.map(([s, i, was]) => `step ${i + 1} “${s.t}” (was ${was})`).join(", ")}; closed steps keep their status` : " — every step was already closed"));
 }
 const pwProg = (p) => ({ n: p.steps.filter(pwClosed).length, of: p.steps.length });
 const pwPreTxt = (p, s) =>
@@ -1920,11 +1954,14 @@ function pwStepMeta(p, i, withState) {
   const ev = s.priorEv && byId("evidence", s.priorEv);
   const pev = s.pend && s.pend.ev && byId("evidence", s.pend.ev);
   return (
-    `<span class="pw-step-meta">${pill(s.type || "Mandatory", PW_TY_C[s.type] || "p-navy")}${withState ? pill(x.st, PW_ST_C[x.st]) : ""}<span class="cap">${h(pwPreTxt(p, s))}</span></span>` +
+    `<span class="pw-step-meta">${pwTypePills(s)}${withState ? pill(x.st, PW_ST_C[x.st]) : ""}<span class="cap">${h(pwPreTxt(p, s))}</span></span>` +
     `<span class="pw-why"><b>Completion rule:</b> ${h(s.rule || PW_RULE_DEF)}${s.review ? " · a Reviewer checks completion" : ""}${s.consent ? " · needs your “" + h(consLabel(s.consent)) + "” permission" : ""}</span>` +
     (s.type === "Conditional" ? `<span class="pw-why"><b>Applies when:</b> ${h(pwWhenTxt(s))}</span>` : "") +
-    (s.gov ? `<span class="pw-why"><b>${h(PW_GOV_TXT)}.</b></span>` : "") +
-    (pwPriorOk(s) && !pwClosed(s) ? `<span class="pw-why">Approved prior evidence may satisfy this step${pwPriorNeedsReview(s) ? " once a Reviewer confirms it" : ""}.</span>` : "") +
+    (s.gov ? `<span class="pw-why"><b>${h(PW_GOV_TXT)}, and it can never be skipped.</b></span>` : "") +
+    (pwPriorOk(s) && !pwClosed(s) && !s.replaced ? `<span class="pw-why">Approved prior evidence may satisfy this step${pwPriorNeedsReview(s) ? " once a Reviewer confirms it" : ""}.</span>` : "") +
+    (withState && x.st === PW_S.REPLACED
+      ? `<div class="notice-q"><span aria-hidden="true">${ic("refresh", 16)}</span><div class="col" style="gap:2px;min-width:0"><b>Replaced</b><span class="cap">${h(x.why)}</span></div></div>`
+      : "") +
     (withState && x.st === PW_S.BLOCKED
       ? `<div class="notice-q pw-block"><span aria-hidden="true">${ic("lock", 16)}</span><div class="col" style="gap:2px;min-width:0"><b>Blocked</b><span class="cap"><b>Reason:</b> ${h(x.why)}</span><span class="cap"><b>Next action:</b> ${h(x.next)}${(x.all || []).some((b) => b.code === "consent") && p.pid === myId() ? " · " + L("Open My records & consent", "privacy", { tab: "consent" }) : ""}</span></div></div>`
       : "") +
@@ -1955,7 +1992,7 @@ function pwStepActs(p, i) {
   const x = pwStepState(p, i);
   if (p.pid !== myId() || p.state !== "Current") return "";
   if (x.st === PW_S.SKIP) return B("Undo skip", "pwStepSet", { id: p.id, i, v: "undo" }, "btn-g btn-sm");
-  const skip = s.type === "Optional" ? B("Skip", "pwStepSet", { id: p.id, i, v: "skip" }, "btn-g btn-sm") : "";
+  const skip = s.type === "Optional" && !s.gov ? B("Skip", "pwStepSet", { id: p.id, i, v: "skip" }, "btn-g btn-sm") : "";
   if (x.st === PW_S.BLOCKED) return skip;
   if (!PW_OPEN.includes(x.st)) return "";
   return skip + (x.st !== PW_S.PROGRESS ? B("Start", "pwStart", { id: p.id, i }, "btn-g btn-sm") : "") + B("Mark complete", "pwStep", { id: p.id, i }, i === pwNext(p) ? "btn-p btn-sm" : "btn-s btn-sm");
@@ -1977,6 +2014,8 @@ const pwLegend = () =>
     [pill("Mandatory", PW_TY_C.Mandatory), "needed to complete the pathway"],
     [pill("Optional", PW_TY_C.Optional), "you may skip it"],
     [pill("Conditional", PW_TY_C.Conditional), "needed only when its rule is true"],
+    [pill(PW_GOV_T, "p-red"), "never skipped or met by prior evidence"],
+    [pill(PW_PRIOR_T, "p-teal"), "approved earlier evidence may count"],
     [pill("Available", PW_ST_C.Available), "the next step by the rules"],
     [pill("Not started", PW_ST_C["Not started"]), "open, not begun"],
   ]
@@ -2005,7 +2044,7 @@ A.pwStepSet = (d) => {
   const s = p.steps[d.i];
   const n = +d.i + 1;
   if (d.v === "skip") {
-    if (s.type !== "Optional") return deny("only Optional steps can be skipped");
+    if (s.type !== "Optional" || s.gov) return deny(s.gov ? "a Governance / Safety prerequisite can never be skipped" : "only Optional steps can be skipped");
     s.st = "Skipped";
     s.stAt = now();
     pwLog(p, `Skipped optional step ${n} “${s.t}”`);
@@ -2442,6 +2481,10 @@ function pwStepRules(d, o = {}) {
   for (let i = 0; i < PW_ROWS; i++)
     if ((d["s" + i + "t"] || "").trim() && d["s" + i + "gv"] === "yes" && d["s" + i + "pe"] === "yes")
       r["s" + i + "pe"] = [["fn", { f: () => false, m: "This step is a Governance / Safety prerequisite, so prior evidence can never satisfy it. Untick prior evidence." }]];
+  // JF-25: a Governance / Safety prerequisite can never be skipped, so it cannot be Optional.
+  for (let i = 0; i < PW_ROWS; i++)
+    if ((d["s" + i + "t"] || "").trim() && d["s" + i + "gv"] === "yes" && d["s" + i + "ty"] === "Optional")
+      r["s" + i + "ty"] = [["fn", { f: () => false, m: "This step is a Governance / Safety prerequisite, so it can never be skipped. Choose Mandatory, or Conditional with a stated rule." }]];
   for (let i = 0; i < PW_ROWS; i++) {
     if (!(d["s" + i + "t"] || "").trim() || d["s" + i + "ty"] !== "Conditional") continue;
     if (o.lean && !d["s" + i + "w"]) {
@@ -3159,10 +3202,7 @@ F.pwn = (d) => {
     if (asIs) {
       // An approved template chosen unchanged by the participant: choosing it is the acceptance; no review.
       const cur = pwCur();
-      if (cur) {
-        cur.state = "Superseded";
-        pwLog(cur, "Superseded when “" + p.name + "” was started");
-      }
+      if (cur) pwSupersede(cur, p, "was started");
       Object.assign(p, { state: "Current", acceptedAt: now(), acceptedBy: myId() });
       pwLog(p, "Chose the approved template “" + tpl.name + "” v" + p.tplVer + " unchanged — it became current (no review needed)");
       audit("Pathway started from template", p.id, tpl.id + " v" + p.tplVer);
@@ -3309,10 +3349,7 @@ A.pwDec = (d) => {
   if (d.v === "Current") {
     S.pathways
       .filter((x) => x.pid === p.pid && x.ctx === p.ctx && x.state === "Current" && x !== p)
-      .forEach((x) => {
-        x.state = "Superseded";
-        pwLog(x, "Superseded when “" + p.name + "” was approved");
-      });
+      .forEach((x) => pwSupersede(x, p, "was approved"));
     p.state = "Current";
     p.reviewNote = "";
     pwLog(p, "Approved by " + me().name + " — it became the current pathway");
@@ -3386,10 +3423,7 @@ A.pwAccept = (d) => {
   const p = byId("pathways", d.id);
   S.pathways
     .filter((x) => x.pid === p.pid && x.ctx === p.ctx && x.state === "Current")
-    .forEach((x) => {
-      x.state = "Superseded";
-      pwLog(x, `Superseded when “${p.name}” was accepted`);
-    });
+    .forEach((x) => pwSupersede(x, p, "was accepted"));
   if (p.prev) pwCarryOver(byId("pathways", p.prev), p);
   p.state = "Current";
   p.acceptedAt = now();
@@ -3505,7 +3539,7 @@ A.pwStep = (d) => {
         [
           ["Pathway", h(p.name)],
           ["Step", h(s.t)],
-          ["Type", pill(s.type || "Mandatory", PW_TY_C[s.type] || "p-navy")],
+          ["Type", pwTypePills(s)],
           ["Completion rule", h(s.rule || PW_RULE_DEF)],
           s.type === "Conditional" && ["Applies when", h(pwWhenTxt(s))],
           s.review && ["Review", "A Reviewer checks this completion. The step shows Pending review until they decide."],
@@ -3688,7 +3722,7 @@ A.pwActivity = (d) => {
           : "";
       const note = s.done && (s.note || (s.files || []).length) ? `${s.note ? h(s.note) : ""}${pwFiles(s.files)}` : "";
       const why = [
-        x.why && [PW_S.BLOCKED, PW_S.PENDING, PW_S.NA, PW_S.LOCKED].includes(x.st) ? `<span><b>Reason:</b> ${h(x.why)}</span>` : "",
+        x.why && [PW_S.BLOCKED, PW_S.PENDING, PW_S.NA, PW_S.LOCKED, PW_S.REPLACED].includes(x.st) ? `<span><b>Reason:</b> ${h(x.why)}</span>` : "",
         x.next ? `<span><b>Next action:</b> ${h(x.next)}</span>` : "",
         s.rec && s.rec.status === "Awaiting participant" ? `<span>Prior-evidence suggestion by ${nm(s.rec.by)} waiting for ${nm(p.pid)}</span>` : "",
       ].filter(Boolean);
@@ -3697,7 +3731,7 @@ A.pwActivity = (d) => {
         (canRev ? B("Return", "pwStepRev", { id: p.id, i, v: "return" }, "btn-s btn-sm") + B("Approve", "pwStepRev", { id: p.id, i, v: "ok" }, "btn-p btn-sm") : "") +
         (fact ? B("No", "pwFact", { id: p.id, i, v: "no" }, "btn-s btn-sm") + B("Confirm Yes", "pwFact", { id: p.id, i, v: "yes" }, "btn-p btn-sm") : "");
       const kv = (l, v) => `<div class="pw-sd-f"><span class="lbl">${l}</span><div>${v || '<span class="cap">—</span>'}</div></div>`;
-      return `<li class="pw-sd"><div class="pw-sd-h"><span class="pw-sd-n" aria-hidden="true">${i + 1}</span><div class="pw-sd-t"><b><span class="sr">Step ${i + 1}: </span>${h(s.t)}</b>${s.type === "Conditional" ? `<span class="pw-why">Applies when: ${h(pwWhenTxt(s))}</span>` : ""}</div><div class="pw-sd-tags">${pill(s.type || "Mandatory", PW_TY_C[s.type] || "p-navy")}${pill(x.st, PW_ST_C[x.st])}</div></div>${why.length ? `<div class="pw-sd-why${x.st === PW_S.BLOCKED ? " is-blocked" : ""}">${why.join("")}</div>` : ""}<div class="pw-sd-kv">${kv("Prerequisite", h(pwPreTxt(p, s)))}${kv("Completion rule", h(s.rule || PW_RULE_DEF) + (s.review ? '<span class="pw-why">A Reviewer checks completion</span>' : ""))}${kv("Completed", done)}${kv("Note and files", note)}</div>${acts ? `<div class="pw-sd-a">${acts}</div>` : ""}</li>`;
+      return `<li class="pw-sd"><div class="pw-sd-h"><span class="pw-sd-n" aria-hidden="true">${i + 1}</span><div class="pw-sd-t"><b><span class="sr">Step ${i + 1}: </span>${h(s.t)}</b>${s.type === "Conditional" ? `<span class="pw-why">Applies when: ${h(pwWhenTxt(s))}</span>` : ""}</div><div class="pw-sd-tags">${pwTypePills(s)}${pill(x.st, PW_ST_C[x.st])}</div></div>${why.length ? `<div class="pw-sd-why${x.st === PW_S.BLOCKED ? " is-blocked" : ""}">${why.join("")}</div>` : ""}<div class="pw-sd-kv">${kv("Prerequisite", h(pwPreTxt(p, s)))}${kv("Completion rule", h(s.rule || PW_RULE_DEF) + (s.review ? '<span class="pw-why">A Reviewer checks completion</span>' : ""))}${kv("Completed", done)}${kv("Note and files", note)}</div>${acts ? `<div class="pw-sd-a">${acts}</div>` : ""}</li>`;
     });
     const nav =
       d.back === "edit" && pwEditable(p)

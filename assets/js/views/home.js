@@ -306,173 +306,126 @@ function inboxItems() {
     );
   return out;
 }
+// ---- JF-27 · CAP-03 / CAP-20: participant Next Action. A fixed rule chain over stored records: no AI call, no
+// ranking, no score. The first tier that has an item wins; inside a tier the tie rule picks one.
+//   Tier 1  Safety / blocker — on the accepted (current) pathway: an open Governance / Safety step the participant can
+//           act on, or a required step blocked only by things the participant fixes alone (a condition question they
+//           answer, a permission they grant). A step also waiting for earlier steps, a date or a Reviewer is not a
+//           Tier 1 item until those clear. Governance / Safety steps first, then step number.
+//   Tier 2  Earliest due required task — accepted Action Workspace tasks (not offers still awaiting acceptance, not
+//           declined, not done) and Circle responsibilities assigned to the participant that are still open.
+//           Earliest due date first; a task without a due date comes after every dated one.
+//   Tier 3  Pending human decision — Match Brief consent, a project clarification, sponsor-project items, an evidence
+//           release decision, mentor feedback to act on, a recommended pathway, a prior-evidence suggestion.
+//           Oldest first.
+//   Tier 4  Accepted pathway step — the lowest-numbered required step that is Available or In progress (pwNext).
+//   Tier 5  Optional — an open Circle vote, a suggested profile change, an available Optional pathway step.
+// Tie rule (every tier): the tier's own key (above) → the time the item was created, assigned or received (earliest
+// first; an item without a time after those with one) → record ID (alphabetical), then list order. Stable: the same
+// records always give the same Next Action.
+const NA_TIERS = ["Safety / blocker", "Earliest due required task", "Pending decision", "Accepted pathway step", "Optional item"];
+const naCmp = (a, b) => {
+  for (let i = 0; i < Math.max(a.k.length, b.k.length); i++) {
+    const x = a.k[i] ?? "", y = b.k[i] ?? "";
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  if ((a.at || "") !== (b.at || "")) return !a.at ? 1 : !b.at ? -1 : a.at < b.at ? -1 : 1;
+  if ((a.id || "") !== (b.id || "")) return (a.id || "") < (b.id || "") ? -1 : 1;
+  return a.n - b.n;
+};
+// Every candidate for this participant, each tagged with its tier and tie keys. The first after sorting is the Next Action.
+function naCandidates(pid = myId()) {
+  const out = [];
+  const add = (tier, act, o = {}) => out.push({ tier, k: o.k || [], at: o.at || "", id: o.id || "", n: out.length, act });
+  const cur = S.pathways.find((p) => p.pid === pid && inCtx(p) && p.state === "Current");
+  if (cur) pwSync(cur);
+  // Tier 1 — safety / blocker on the accepted pathway
+  if (cur)
+    cur.steps.forEach((s, i) => {
+      if (!pwRequired(cur, i) || pwClosed(s)) return;
+      const x = pwStepState(cur, i);
+      const g = s.gov ? "0" : "1";
+      const num = String(i).padStart(3, "0");
+      // Own blocker: every reason the step is blocked is one the participant fixes alone (so acting unblocks it).
+      const mine = (b) => (b.code === "cond" && pwFactDef(s) && pwFactDef(s).who === "P") || b.code === "consent";
+      const own = (x.all || []).length && x.all.every(mine) ? x.all[0] : null;
+      if (own && own.code === "cond")
+        add(1, [`Answer a question for step ${i + 1} of your pathway`, h(pwFactDef(s).q) + " Your answer decides whether the step applies.", "pathway", {}], { k: [g, num], id: cur.id });
+      else if (own)
+        add(1, [`Grant a permission for step ${i + 1} of your pathway`, h(own.why) + " " + h(own.next) + ".", "privacy", { tab: "consent" }], { k: [g, num], id: cur.id });
+      else if (s.gov && PW_OPEN.includes(x.st))
+        add(1, [`${x.st === PW_S.PROGRESS ? "Finish" : "Complete"} safety step ${i + 1} of your pathway`, h(s.t) + " · Governance / Safety prerequisite", "pathway", {}], { k: [g, num], id: cur.id });
+    });
+  // Tier 2 — earliest due required task (accepted Action Workspace tasks and assigned Circle responsibilities)
+  myTasks(pid)
+    .filter(({ k }) => k.status !== "Done" && k.status !== "Proposed" && k.acc !== "Pending")
+    .forEach(({ x, k }) =>
+      add(2, [taskOverdue(k) ? "Finish an overdue task" : "Complete your next task", h(k.t) + " · " + h(x.name) + (k.due ? " · due " + fmt(k.due) : ""), "room", { id: x.id, tab: "plan" }], {
+        k: [k.due || "9999"],
+        at: k.at || ((k.log || [])[0] || {}).at || "",
+        id: k.id,
+      }),
+    );
+  myCircles().forEach((c) =>
+    c.commitments
+      .filter((x) => x.by === pid && x.assignedBy && ["Open", "Changes requested"].includes(x.status))
+      .forEach((x) =>
+        add(2, [x.status === "Changes requested" ? "Revise assigned work" : "Complete an assigned responsibility", h(x.t) + (x.due ? " · due " + fmt(x.due) : ""), "circle", { id: c.id, tab: "records" }], { k: [x.due || "9999"], at: x.at || "", id: x.id }),
+      ),
+  );
+  // Tier 3 — pending human decision, oldest first
+  S.matches
+    .filter((m) => m.status === "Awaiting consent" && ((m.a === pid && !m.consentA) || (m.b === pid && !m.consentB)))
+    .forEach((m) => add(3, ["Respond to an introduction", "A steward-approved Match Brief needs your consent.", "match", { id: m.id }], { at: m.at || m.approvedAt || m.created || "", id: m.id }));
+  S.projects
+    .filter((p) => p.owner === pid && inCtx(p) && p.status === "Clarification requested")
+    .forEach((p) => add(3, ["Respond to clarification on your project", `Your steward asked for more detail on “${h(p.title)}”.`, "project", { id: p.id }], { at: ((p.clar || []).slice(-1)[0] || {}).at || "", id: p.id }));
+  spTodo().forEach((a) => add(3, a));
+  S.releases
+    .filter((x) => x.status === "Awaiting owner decision" && (byId("evidence", x.ev) || {}).owner === pid)
+    .forEach((x) => add(3, ["Decide on an evidence release", h(x.audience), "evidence", { id: x.ev }], { at: x.at || "", id: x.id }));
+  myRopes().forEach((rt) =>
+    (rt.reviews || [])
+      .filter((v) => v.by === pid && v.status === "Changes recommended" && !rt.reviews.some((w) => w.prev === v.id))
+      .forEach((v) => add(3, ["Act on mentor feedback", h(v.title) + " · " + h((v.response || "").slice(0, 80)), "rope", { id: rt.id, tab: "reviews" }], { at: v.respondedAt || v.at || "", id: v.id })),
+  );
+  S.pathways
+    .filter((p) => p.pid === pid && inCtx(p) && p.state === PW_REC)
+    .forEach((p) => add(3, ["Review a recommended pathway", h(p.name) + " · recommended by " + pwRoleLine(p) + ". Nothing becomes active until you accept.", "pathway", {}], { at: pwProposedAt(p), id: p.id }));
+  if (cur)
+    cur.steps.forEach((s, i) => {
+      if (s.rec && s.rec.status === "Awaiting participant" && !pwClosed(s))
+        add(3, [`Accept or decline a recommendation for step ${i + 1}`, `${nm(s.rec.by)} recommends that prior evidence satisfies “${h(s.t)}”. Nothing changes unless you accept.`, "pathway", {}], { at: s.rec.at || "", id: cur.id + ":" + String(i).padStart(3, "0") });
+    });
+  // Tier 4 — accepted pathway step (deterministic: lowest-numbered required step that is Available or In progress)
+  const nx = cur ? pwNext(cur) : -1;
+  if (nx >= 0) add(4, [`${pwStepState(cur, nx).st === PW_S.PROGRESS ? "Finish" : "Complete"} step ${nx + 1} of your pathway`, h(cur.steps[nx].t), "pathway", {}], { id: cur.id });
+  // Tier 5 — optional items
+  myCircles().forEach((c) =>
+    c.polls
+      .filter((p) => p.status === "Open" && p.votes[pid] == null && eligibleVoter(c, pid, p))
+      .forEach((p) => add(5, ["Vote in your Circle", h(p.q), "circle", { id: c.id, tab: "polls" }], { at: p.created || "", id: p.id })),
+  );
+  S.candidates
+    .filter((c) => c.pid === pid && c.status === "Pending")
+    .forEach((c) => add(5, ["Review a suggested profile change", h(c.field + ": " + c.value), "profile", { tab: "cand" }], { at: c.at || c.created || "", id: c.id }));
+  if (cur) {
+    const oi = cur.steps.findIndex((s, i) => s.type === "Optional" && !s.gov && PW_OPEN.includes(pwStepState(cur, i).st));
+    if (oi >= 0) add(5, [`Optional: step ${oi + 1} of your pathway`, h(cur.steps[oi].t) + " · you may complete or skip it", "pathway", {}], { at: cur.acceptedAt || "", id: cur.id });
+  }
+  return out.sort((a, b) => a.tier - b.tier || naCmp(a, b));
+}
+// The participant's Next Action with the tier that chose it, or null when nothing is waiting.
+function naParticipant(pid = myId()) {
+  const c = naCandidates(pid)[0];
+  return c ? { ...c, rule: NA_TIERS[c.tier - 1] } : null;
+}
 function nextAction() {
   const pid = myId(),
     r = role();
   if (r === "P") {
-    const mb = S.matches.find(
-      (m) =>
-        m.status === "Awaiting consent" &&
-        ((m.a === pid && !m.consentA) || (m.b === pid && !m.consentB)),
-    );
-    if (mb)
-      return [
-        "Respond to an introduction",
-        "A steward-approved Match Brief needs your consent.",
-        "match",
-        { id: mb.id },
-      ];
-    const cl = S.projects.find(
-      (p) =>
-        p.owner === pid && inCtx(p) && p.status === "Clarification requested",
-    );
-    if (cl)
-      return [
-        "Respond to clarification on your project",
-        `Your steward asked for more detail on “${h(cl.title)}”.`,
-        "project",
-        { id: cl.id },
-      ];
-    if (spTodo().length) return spTodo()[0];
-    const rr = S.releases.find(
-      (x) =>
-        x.status === "Awaiting owner decision" &&
-        byId("evidence", x.ev).owner === pid,
-    );
-    if (rr)
-      return [
-        "Decide on an evidence release",
-        h(rr.audience),
-        "evidence",
-        { id: rr.ev },
-      ];
-    const rv = myRopes().flatMap((rt) =>
-      (rt.reviews || [])
-        .filter(
-          (v) =>
-            v.by === pid &&
-            v.status === "Changes recommended" &&
-            !rt.reviews.some((w) => w.prev === v.id),
-        )
-        .map((v) => [rt, v]),
-    )[0];
-    if (rv)
-      return [
-        "Act on mentor feedback",
-        h(rv[1].title) + " · " + h(rv[1].response.slice(0, 80)),
-        "rope",
-        { id: rv[0].id, tab: "reviews" },
-      ];
-    const wk = myCircles().flatMap((c) =>
-      c.commitments
-        .filter(
-          (x) =>
-            x.by === pid &&
-            x.assignedBy &&
-            ["Open", "Changes requested"].includes(x.status),
-        )
-        .map((x) => [c, x]),
-    )[0];
-    if (wk)
-      return [
-        wk[1].status === "Changes requested"
-          ? "Revise assigned work"
-          : "Complete an assigned responsibility",
-        h(wk[1].t) + " · due " + fmt(wk[1].due),
-        "circle",
-        { id: wk[0].id, tab: "records" },
-      ];
-    const po = myCircles().flatMap((c) =>
-      c.polls
-        .filter(
-          (p) =>
-            p.status === "Open" &&
-            p.votes[pid] == null &&
-            eligibleVoter(c, pid, p),
-        )
-        .map((p) => [c, p]),
-    )[0];
-    if (po)
-      return [
-        "Vote in your Circle",
-        h(po[1].q),
-        "circle",
-        { id: po[0].id, tab: "polls" },
-      ];
-    const lt = myTasks().find((t) => taskOverdue(t.k));
-    if (lt)
-      return [
-        "Finish an overdue task",
-        h(lt.k.t) + " · " + h(lt.x.name) + " · due " + fmt(lt.k.due),
-        "room",
-        { id: lt.x.id, tab: "plan" },
-      ];
-    const cd = S.candidates.find(
-      (c) => c.pid === pid && c.status === "Pending",
-    );
-    if (cd)
-      return [
-        "Review a suggested profile change",
-        h(cd.field + ": " + cd.value),
-        "profile",
-        { tab: "cand" },
-      ];
-    const pw = S.pathways.find(
-      (p) => p.pid === pid && inCtx(p) && p.state === PW_REC,
-    );
-    if (pw)
-      return [
-        "Review a recommended pathway",
-        h(pw.name) +
-          " · recommended by " +
-          pwRoleLine(pw) +
-          ". Nothing becomes active until you accept.",
-        "pathway",
-        {},
-      ];
-    const cur = S.pathways.find(
-      (p) => p.pid === pid && inCtx(p) && p.state === "Current",
-    );
-    if (cur) {
-      // pathway step rules (FR-F04): a recommendation waiting for the participant first, then the deterministic
-      // next step — the lowest-numbered required step whose prerequisites are complete
-      const ri = cur.steps.findIndex(
-        (s) => s.rec && s.rec.status === "Awaiting participant" && !pwClosed(s),
-      );
-      if (ri >= 0)
-        return [
-          `Accept or decline a recommendation for step ${ri + 1}`,
-          `${nm(cur.steps[ri].rec.by)} recommends that prior evidence satisfies “${h(cur.steps[ri].t)}”. Nothing changes unless you accept.`,
-          "pathway",
-          {},
-        ];
-      pwSync(cur);
-      // a condition only the participant can answer comes before the next step
-      const qi = cur.steps.findIndex(
-        (s, j) =>
-          s.type === "Conditional" &&
-          pwCond(cur, j) === null &&
-          pwFactDef(s) &&
-          pwFactDef(s).who === "P" &&
-          !s.done,
-      );
-      if (qi >= 0)
-        return [
-          `Answer a question for step ${qi + 1} of your pathway`,
-          h(pwFactDef(cur.steps[qi]).q) +
-            " Your answer decides whether the step applies.",
-          "pathway",
-          {},
-        ];
-      const i = pwNext(cur);
-      if (i >= 0)
-        return [
-          `${pwStepState(cur, i).st === PW_S.PROGRESS ? "Finish" : "Complete"} step ${i + 1} of your pathway`,
-          h(cur.steps[i].t),
-          "pathway",
-          {},
-        ];
-    }
+    const na = naParticipant(pid);
+    if (na) return na.act;
     return [
       "Define your first project",
       "Turn an idea, need or opportunity into a structured project a steward can review.",

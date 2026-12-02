@@ -468,7 +468,7 @@ A.routeB = d => {
   modal(
     'Direct authorised collaboration (Route B)',
     () =>
-      `<form data-f="rb" class="col prj-dlg" novalidate><input type="hidden" name="id" value="${c.id}">${fi('rb', 'pid', 'Known collaborator', { type: 'select', req: true, ph: 'Select', opts: S.assign.filter(a => a.ctx === c.ctx && a.status === 'Active' && a.pid !== myId() && roleBase(a.role) !== 'S').map(a => [a.pid, P(a.pid).name]) })}${fi('rb', 'auth', 'Authority source', { type: 'select', req: true, ph: 'Select the basis', opts: rbSources() })}${leads.length ? fi('rb', 'space', 'Existing work you lead (only for the last basis)', { type: 'select', ph: 'Select', opts: leads }) : ''}${banner('info', 'Checked before anything is sent', 'Both of you are active in this programme · the basis you chose is true · cross-organisation sharing is allowed for both if you are in different organizations · the other person must accept. No Match Brief is needed, and nothing private is shared.')}<div class="actions"><span></span><button class="btn btn-p" type="submit">Run checks and invite</button></div></form>`,
+      `<form data-f="rb" class="col prj-dlg" novalidate><input type="hidden" name="id" value="${c.id}">${fi('rb', 'pid', 'Known collaborator', { type: 'select', req: true, ph: 'Select', opts: S.assign.filter(a => a.ctx === c.ctx && a.status === 'Active' && a.pid !== myId() && roleBase(a.role) !== 'S').map(a => [a.pid, P(a.pid).name]) })}${fi('rb', 'auth', 'Authority source', { type: 'select', req: true, ph: 'Select the basis', opts: rbSources() })}${leads.length ? fi('rb', 'space', 'Existing work you lead (only for the last basis)', { type: 'select', ph: 'Select', opts: leads }) : ''}${banner('info', 'Five checks before anything is sent', '1 Valid context: both of you are active in this programme. 2 Role or mandate: the basis you chose is true. 3 Invitation rights: you lead work here, or are a Facilitator, or a Partner with a valid mandate. 4 Other-party consent: they must accept. 5 No restriction: no paused or suspended participation, cross-organisation sharing allowed, no open concern or dispute between you, and they have not declined you here before. If any check fails, a Match Brief goes to a steward instead. No contact details are shared either way.')}<div class="actions"><span></span><button class="btn btn-p" type="submit">Run checks and invite</button></div></form>`,
   );
 };
 F.rb = d => {
@@ -479,26 +479,27 @@ F.rb = d => {
     UI.err.rb = { space: 'Choose the work you lead.' };
     return render();
   }
-  const auth = rbAuthority(d.auth, myId(), d.pid, c, d.space);
-  if (!auth) {
+  const chk = rbChecks(myId(), d.pid, c, d.auth, d.space, cd);
+  const failed = chk.filter(x => !x.ok);
+  if (failed.length) {
+    // Not a direct invite: a Match Brief goes to the steward. The other person is not contacted by this step.
+    const m = makeBrief(myId(), d.pid, cd, 'Direct invitation did not pass the checks');
+    m.directFail = { at: now(), by: myId(), checks: chk.map(x => ({ k: x.k, l: x.l, ok: x.ok, why: x.why || '' })) };
+    audit('Route B refused — Match Brief created', m.id, myId() + '→' + d.pid + ' · failed: ' + failed.map(x => x.l).join(', '));
     UI.modal = null;
-    return deny('the basis you chose is not true for you and ' + P(d.pid).name + ' — use the steward-reviewed match route');
+    clearF('rb');
+    toast('Not sent as a direct invitation — failed check: ' + failed.map(x => x.l).join(', ') + '. A Match Brief was created for steward review; ' + P(d.pid).name + ' is not contacted unless a steward approves it.');
+    save();
+    return go('match', { id: m.id });
   }
-  if (crossOrg(myId(), d.pid, c))
-    for (const pid of [myId(), d.pid]) {
-      const r = authorizePurpose('xorg', pid, { ctx: c }, 'Route B direct collaboration');
-      if (!r.ok) {
-        UI.modal = null;
-        return deny('different organizations: ' + r.why);
-      }
-    }
-  const pp = { id: uid('pp'), from: myId(), to: d.pid, ctx: c, at: now(), rel: auth.label, authority: auth, invitation: { at: now(), by: myId() }, status: 'Awaiting consent', consentAt: null, workspace: null };
+  const auth = rbAuthority(d.auth, myId(), d.pid, c, d.space);
+  const pp = { id: uid('pp'), from: myId(), to: d.pid, ctx: c, at: now(), rel: auth.label, authority: auth, invitation: { at: now(), by: myId() }, checks: chk.map(x => ({ k: x.k, l: x.l, ok: x.ok })), status: 'Awaiting consent', consentAt: null, workspace: null };
   (cd.proposals = cd.proposals || []).push(pp);
   notify(d.pid, `${me().name} invites you to collaborate directly on “${cd.title}” (${auth.label}). Accept or decline from the card.`, 'card', { id: d.id });
   audit('Route B proposal', d.id, myId() + '→' + d.pid + ' · ' + auth.label);
   UI.modal = null;
   clearF('rb');
-  toast('Checks passed. ' + P(d.pid).name + ' has been asked to accept.');
+  toast('All checks passed. ' + P(d.pid).name + ' has been asked to accept. No contact details are shared.');
   ok();
 };
 // ---------- MATCH BRIEFS (E06) ----------
@@ -610,20 +611,24 @@ route('match', 'matching', () => {
           m.blockers.map(h).join('; ') + '. The brief cannot be approved until this clears.',
         )
       : '') +
+    // Restriction reasons (a paused agreement, a concern, a dispute) are private: only the steward and Organization Admin see them.
+    (m.directFail ? banner('info', 'Created because a direct invitation did not pass the checks', nm(m.directFail.by) + ' tried to invite ' + nm(m.directFail.by === m.a ? m.b : m.a) + ' directly on ' + fmt(m.directFail.at) + '. Failed: ' + m.directFail.checks.filter(x => !x.ok).map(x => '<b>' + h(x.l) + '</b>' + (m.steward === myId() || role() === 'A' ? ' — ' + h(x.why) : '')).join('; ') + '. A steward reviews this brief; nobody is contacted before that.') : '') +
+    (m.stewardChecks ? banner('ok', 'Steward checks recorded', 'Relevance and mandate checked by ' + nm(m.stewardChecks.by) + ' on ' + fmt(m.stewardChecks.at) + '.') : '') +
     (m.project ? banner('info', 'Collaborator invitation for a defined requirement', `Project: <b>${cName(m.project)}</b> · Requirement: <b>${h(m.requirement)}</b> · Expected contribution: ${h(m.contribution)}. The collaborator can accept or decline without obligation.`) : '') +
     `<div class="g12">
  <div class="c8 col" style="gap:16px">${mbBody(m)}</div>
  <aside class="c4 col mb-side">${card('Consent', 'Contact details are released only after both parties consent.', dl([[nm(m.a), pill(m.consentA || 'Pending')], [nm(m.b), pill(m.consentB || 'Pending')], m.outcome && !m.introState && ['Outcome', h(m.outcome)]]))}
- ${stw && ['In steward review', 'Clarification requested'].includes(m.status) ? card('Steward decision', '', `<div class="col opp-stack">${B(ic('edit', 14) + 'Edit brief', 'mbEdit', { id: m.id })}${B('Request clarification', 'mbState', { id: m.id, v: 'Clarification requested' })}${B('Reject', 'mbState', { id: m.id, v: 'Rejected' })}${m.blockers.length ? `<button class="btn btn-p btn-sm" disabled>Approve</button>` : B('Approve and request consent', 'mbState', { id: m.id, v: 'Awaiting consent' }, 'btn-p btn-sm')}</div>`) : ''}
+ ${stw && ['In steward review', 'Clarification requested'].includes(m.status) ? card('Steward decision', '', `<div class="col opp-stack">${B(ic('edit', 14) + 'Edit brief', 'mbEdit', { id: m.id })}${B('Request clarification', 'mbState', { id: m.id, v: 'Clarification requested' })}${B('Reject', 'mbState', { id: m.id, v: 'Rejected' })}${m.blockers.length ? `<button class="btn btn-p btn-sm" disabled>Approve</button>` : B('Approve and request consent', 'mbApprove', { id: m.id }, 'btn-p btn-sm')}</div>`) : ''}
  ${party && m.status === 'Awaiting consent' && !m[myC] ? card('Your consent', 'Contact details are released only after both parties consent.', `<div class="row wrap">${B('Decline', 'mbConsent', { id: m.id, v: 'Declined' })}${B('Consent to introduction', 'mbConsent', { id: m.id, v: 'Consented' }, 'btn-p btn-sm')}</div>`) : ''}
  ${party && m.status === 'Introduced' && m.project ? card('Collaborator invitation', '', `<p class="muted">${m.b === myId() ? 'Your invitation to the project ' + WL() + ' explains the requirement and expected contribution. Accept or decline it without obligation.' : nm(m.b) + ' has been invited with a defined responsibility: ' + h(m.requirement) + '.'}</p>${byId('projects', m.project)?.room ? L('Open ' + WL(), 'room', { id: byId('projects', m.project).room }, 'btn btn-s btn-sm') : '<p class="cap">The invitation is sent when the ' + WL() + ' is created.</p>'}`) : ''}
  ${m.status === 'Introduced' && (party || m.introState) ? (party && !m.project ? introCard(viaOf('mb:' + m.id)) : card('What happened next', '', m.introState ? `<code>${m.introState}</code> · ${h(INTRO_LABEL[m.introState])}` : m.project ? '<p class="cap">Recorded when the project’s ' + WL() + ' is created and the collaborator is invited.</p>' : '<p class="cap">Not recorded yet.</p>')) : ''}
- ${m.status === 'Introduced' ? card('Introduction', '', `<p>${nm(m.a)} · ${h(P(m.a).email)}</p><p>${nm(m.b)} · ${h(P(m.b).email)}</p><p class="cap opp-note">Released after mutual consent.</p>`) : ''}</aside></div>`
+ ${m.status === 'Introduced' ? card('Introduction', '', `<p>${nm(m.a)} · ${h(P(m.a).email)}</p><p>${nm(m.b)} · ${h(P(m.b).email)}</p><p class="cap opp-note">Released after both consented: name and email address only. No phone number, address or other contact details are shared.</p>`) : ''}</aside></div>`
   );
 });
 A.mbState = d => {
   const m = byId('matches', d.id);
   if (d.v === 'Awaiting consent' && m.blockers.length) return deny('a do-not-introduce condition is present');
+  if (d.v === 'Awaiting consent' && !m.stewardChecks) return deny('confirm the relevance and mandate checks first');
   m.status = d.v;
   if (d.v === 'Awaiting consent') {
     m.consentBy = new Date(Date.now() + CONSENT_DAYS * 864e5).toISOString().slice(0, 10);
@@ -639,6 +644,33 @@ A.mbState = d => {
   }
   audit('Match Brief ' + d.v, m.id, '');
   ok();
+};
+// JF-44 Route A: the steward checks relevance and mandate before any consent is requested; both are recorded.
+const mbMandateTxt = (pid, c) => {
+  const as = S.assign.filter(a => a.pid === pid && a.ctx === c && a.status === 'Active');
+  const pm = as.find(a => roleBase(a.role) === 'C');
+  return nm(pid) + ' · ' + (as.map(a => h(roleName(a.role, c))).join(', ') || 'no active role here') + (pm ? (pm.mandate && pm.mandate.valid ? ' · mandate valid until ' + fmt(pm.mandate.until) + ': ' + h(pm.mandate.scope || '') : ' · no valid mandate') : '');
+};
+A.mbApprove = d => {
+  const m = byId('matches', d.id);
+  clearF('mbap');
+  modal('Approve and request consent', () =>
+    '<form data-f="mbap" class="col prj-dlg" novalidate><input type="hidden" name="id" value="' + m.id + '">' + errSum('mbap') +
+    '<div class="col" style="gap:4px"><b>Relevance</b><span class="cap">' + Object.entries(m.fit || {}).map(([k, v]) => h(k) + ': ' + h(v)).join('<br>') + '</span>' +
+    fi('mbap', 'rel', 'I checked relevance: this introduction fits the card and what both people are looking for.', { type: 'checkbox', req: true }) + '</div>' +
+    '<div class="col" style="gap:4px"><b>Mandate</b><span class="cap">' + [m.a, m.b].map(p => mbMandateTxt(p, m.ctx)).join('<br>') + '</span>' +
+    fi('mbap', 'man', 'I checked mandate: each person acts within their role, and a Partner has a valid mandate for this.', { type: 'checkbox', req: true }) + '</div>' +
+    banner('info', 'What is released, and when', 'Nothing until both people consent, separately. Then each sees the other’s name and email address only — no phone number, address or other contact details.') +
+    '<div class="actions"><span></span><button class="btn btn-p" type="submit">Approve and request consent</button></div></form>',
+  );
+};
+F.mbap = d => {
+  if (!validate('mbap', d, { rel: [['req', 'Confirm the relevance check.']], man: [['req', 'Confirm the mandate check.']] })) return render();
+  const m = byId('matches', d.id);
+  m.stewardChecks = { relevance: true, mandate: true, by: myId(), at: now() };
+  UI.modal = null;
+  clearF('mbap');
+  A.mbState({ id: m.id, v: 'Awaiting consent' });
 };
 A.mbEdit = d => {
   const m = byId('matches', d.id);
@@ -828,7 +860,6 @@ function introCard(v) {
 // workspace link. It is never a back door: the other party must consent, both must be active in the programme, and
 // cross-organisation proposals still need CROSS_ORG_DISCOVERY for both.
 const rbSources = () => [
-  ['programme', 'Members of the same approved programme'],
   ['space', 'Already share a Circle, Rope Team or ' + WL()],
   ['org', 'Known institutional collaborators (same organization)'],
   ['lead', 'I lead existing work and am adding a known collaborator to it'],
@@ -836,7 +867,6 @@ const rbSources = () => [
 function rbAuthority(type, from, to, c, spaceId) {
   const act = pid => S.assign.some(a => a.pid === pid && a.ctx === c && a.status === 'Active');
   if (!act(from) || !act(to)) return null;
-  if (type === 'programme') return { type, ref: c, label: 'Same approved programme · ' + ctxName(c) };
   if (type === 'space') {
     const sp = sharedSpaces(from, to, c)[0];
     return sp && { type, ref: sp[1].id, label: 'Shared ' + OBJ_LABEL(sp[0]) + ' · ' + sp[1].name };
@@ -848,6 +878,58 @@ function rbAuthority(type, from, to, c, spaceId) {
     return o && SPACE_KINDS.includes(k) && linkAuth(k, o) ? { type, ref: o.id, label: 'Lead of ' + OBJ_LABEL(k) + ' · ' + o.name } : null;
   }
   return null;
+}
+// ---- JF-44 · CAP-01 / CAP-05 / CAP-12: the five Route B checks. A direct invitation is sent only when all pass;
+// otherwise a Match Brief goes to a steward (F.rb). Other-party consent is the invited person's Accept, required
+// before anything happens; accepting re-runs the context and restriction checks (guards.js rbDecide).
+const rbActive = (pid, c) => (P(pid).status || 'Active') === 'Active' && S.assign.some(a => a.pid === pid && a.ctx === c && a.status === 'Active');
+// Invitation rights: the inviter leads a Circle, Rope Team or workspace here, is a Facilitator here, or is a Partner
+// here with a valid, unexpired mandate.
+function rbInviteRight(pid, c) {
+  const as = S.assign.filter(a => a.pid === pid && a.ctx === c && a.status === 'Active');
+  if (as.some(a => roleBase(a.role) === 'F')) return 'Facilitator in ' + ctxName(c);
+  const pm = as.find(a => roleBase(a.role) === 'C' && a.mandate && a.mandate.valid && (!a.mandate.until || a.mandate.until >= today()));
+  if (pm) return 'Partner with a valid mandate until ' + fmt(pm.mandate.until);
+  const lead = pid === myId() && SPACE_KINDS.flatMap(k => S[k].filter(o => (o.ctx || c) === c && linkAuth(k, o)).map(o => OBJ_LABEL(k) + ' · ' + o.name))[0];
+  return lead ? 'Leads ' + lead : '';
+}
+// Restrictions that stop a direct invitation (each one reason).
+function rbRestrictions(from, to, c, cd) {
+  const out = [];
+  [from, to].forEach(pid => {
+    if (S.assign.some(a => a.pid === pid && a.ctx === c && a.status === 'Active' && (agrState(a) || { st: AGR_OK }).st !== AGR_OK))
+      out.push(P(pid).name + '’s participation is paused until an agreement is accepted');
+    if ((P(pid).status || 'Active') !== 'Active' || S.assign.some(a => a.pid === pid && a.ctx === c && a.status === 'Suspended')) out.push(P(pid).name + ' is suspended');
+  });
+  if (crossOrg(from, to, c))
+    [from, to].forEach(pid => {
+      const r = purposeCheck('xorg', pid, { ctx: c });
+      if (!r.ok) out.push('different organizations and cross-organisation sharing is not allowed for ' + P(pid).name + ' (' + r.why + ')');
+    });
+  if (typeof incBetween === 'function' && incBetween(from, to, c)) out.push('an open concern links the two of you');
+  if ((S.disputes || []).some(dp => {
+    const p = dp.ctx === c && dspOpen(dp) && byId('projects', dp.pr);
+    if (!p) return false;
+    const own = spOwners(p);
+    return (p.sponsor === from && own.includes(to)) || (p.sponsor === to && own.includes(from));
+  }))
+    out.push('an open dispute has the two of you on opposite sides');
+  if ((cd.proposals || []).some(pp => pp.from === from && pp.to === to && pp.status === 'Declined')) out.push(P(to).name + ' already declined a direct invitation from you on this card');
+  return out;
+}
+// The five checks in the client's order. Each → { k, l, ok, why }.
+function rbChecks(from, to, c, type, spaceId, cd) {
+  const ctxOk = (cd.ctx || c) === c && rbActive(from, c) && rbActive(to, c);
+  const auth = ctxOk && rbAuthority(type, from, to, c, spaceId);
+  const right = rbInviteRight(from, c);
+  const res = rbRestrictions(from, to, c, cd);
+  return [
+    { k: 'ctx', l: 'Valid context', ok: ctxOk, why: ctxOk ? 'Both active in ' + ctxName(c) : 'both of you must be active in ' + ctxName(c) },
+    { k: 'auth', l: 'Role or mandate', ok: !!auth, why: auth ? auth.label : 'the basis you chose is not true for you and ' + P(to).name },
+    { k: 'inv', l: 'Invitation rights', ok: !!right, why: right || 'you do not lead work here and are not a Facilitator or a Partner with a valid mandate' },
+    { k: 'cons', l: 'Other-party consent', ok: true, why: P(to).name + ' must accept before anything happens' },
+    { k: 'res', l: 'No restriction', ok: !res.length, why: res.length ? res.join('; ') : 'None found' },
+  ];
 }
 A.rbNext = d => {
   const v = viaOf('pp:' + d.c + ':' + d.id);

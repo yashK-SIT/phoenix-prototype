@@ -213,13 +213,15 @@ Screenshots: `assets/images/recommend-pathways/before` and `after`.
 
 ## 0.9 Pathway step types, runtime statuses and participant acceptance (WSS clarification 5)
 
-**A. Requirement type (set when the pathway or template is designed).**
+**A. Step type (set when the pathway or template is designed; JF-25 · CAP-03 / CAP-20).** Each step has one requirement type — Mandatory, Optional or Conditional — and may also carry the type markers **Governance / Safety** and **Prior-evidence eligible**. Type is stored with the step; status (B) is never stored, always derived. Every type shows as a tag on the step.
 
 | Type        | Behaviour in the prototype                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Mandatory   | Needed to complete the pathway. Closed by completing it, or by approved prior evidence.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Optional    | May be completed or skipped (**Skipped – allowed**). A skip satisfies later steps' dependencies unless a step says it **needs it completed** — then that step shows Blocked with the reason.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Conditional | Needed only when its stored rule is true. Rule kinds (from the client text): _IF work involves minors = Yes_ (participant answers; point 5), _IF the participant also holds the Facilitator / Mentor / Partner role_ (automatic; point 5 "participant*role = Facilitator"), \_IF the steps it depends on are completed* (automatic; point 1 "Conditional on Steps 1–2" — not applicable if one of them is skipped), or _IF the participant answers Yes to a question_ written by whoever designs the step (the explicit, testable rule an authorised human writes; used by the testimony consent check). Each answer is stored with who and when. Rule false → **Not applicable**; not yet answered → **Blocked** with the question as the next action. AI never decides. |
+| Governance / Safety | Marker (template author only). Can never be skipped, never be Optional (the editor refuses it) and never be satisfied by prior evidence. May be Conditional on a stated rule (e.g. Safeguarding IF work involves minors). |
+| Prior-evidence eligible | Marker. Approved, active prior evidence may close the step once a Reviewer confirms it (JF-26). Never on a Governance / Safety step. |
 
 Other design-time rules per step: dependencies on earlier steps ("done or skipped" or "completed"), **available from** a date, **needs an optional permission** (one of the five consent purposes), **requires evidence review** (a Reviewer approves completion), **may be satisfied by prior evidence** and **Governance / Safety prerequisite**. Prior evidence the participant selects is always confirmed by a Reviewer; a Reviewer may select it directly.
 
@@ -229,9 +231,37 @@ Other design-time rules per step: dependencies on earlier steps ("done or skippe
 
 **SpaceLink provenance and reference-only sharing (JF-35 · CAP-02 / CAP-04 / CAP-13).** Every link between spaces is a SpaceLink that records source and destination IDs, relationship type, **purpose**, initiator, **approving authority** (the person and the role in which they hold link authority) and the **authorising decision**, date, **visibility** (Members of both spaces · Destination space members · Programme staff only), the source space's **cycle** at the time of linking (Action Rooms; Circles and Rope Teams have no cycles) and **record references**. "Link existing" requires purpose and decision; links made while creating a linked space record the creation as their purpose. A link's authority can also **Share records** over an existing link. Only the space's own approved or released Learning Harvests from its current or an earlier cycle can be referenced (a Rope Team's only once released). The destination sees the approved metadata — title, cycle, state, approver, release audiences and the failure summary (negative findings) — resolved live from the source: nothing is copied, no access is granted, and the Harvest and its supporting evidence stay in the source space. Example: an Action Room shares its released cycle 1 failure summary with a Circle. Links recorded before JF-35 show "Not recorded" / "Cycle not recorded" for the new fields.
 
-**B. Runtime step status (always derived).** Locked (pathway not accepted yet) · **Available** (the step the rules offer next: lowest-numbered required open step) · **Not started** (any other open step not yet begun) · In progress (participant pressed **Start**, or a Reviewer returned it) · Pending review · Completed · Satisfied by prior evidence · Skipped – allowed · Not applicable · Blocked. The next step is the lowest-numbered required step that is Available or In progress.
+**B. Runtime step status (always derived).** Locked (pathway not accepted yet) · **Available** (the step the rules offer next: lowest-numbered required open step) · **Not started** (any other open step not yet begun) · In progress (participant pressed **Start**, or a Reviewer returned it) · Pending review · Completed · Satisfied by prior evidence · Skipped – allowed · Not applicable · Blocked · **Replaced** (the step was still open when a newer pathway or version became current). The next step is the lowest-numbered required step that is Available or In progress.
 
 **Blocked** always shows **Reason** and **Next action**, never just a disabled button. Causes: an earlier step not complete ("Complete step n first"), an earlier step's evidence awaiting review ("Step 2 evidence is awaiting review." → "Await Reviewer decision"), a skipped step that must be completed, a date ("This activity becomes available on 15 Nov 2026." → "Nothing to do until then"), a condition not yet answered, or a **missing permission** the step needs ("This step needs your “AI processing” permission, which is not asked." → "Grant it in My records & consent, or skip this optional step", with a link). All reasons are listed; the first gives the next action.
+
+**Skipped and replaced steps stay in history (JF-25).** A skip is logged and can be undone. When a pathway is replaced — a changed version accepted, a new pathway approved or started — the old one stays in Pathway history as Superseded. Closed steps keep their status (Completed, Skipped – allowed, Satisfied by prior evidence, Not applicable); each step still open is marked **Replaced** with the date, the pathway that replaced it, its status at that time and the step it continues as. The activity log lists every replaced step. Nothing is deleted.
+
+**JF-25 acceptance matrix (automated in `scripts/smoke-roles.mjs`, `stepTypesSmoke`, on demo pathway pw5).**
+
+| # | Rule | Test |
+| --- | --- | --- |
+| M1 | Type is stored separately from status | Every step has a requirement type; no runtime status is stored; status is derived |
+| M2 | Mandatory cannot be skipped | Guard and action refuse it; no Skip button |
+| M3 | Optional may be skipped | Skip and undo both allowed and logged; status Skipped – allowed |
+| M4 | Governance / Safety cannot be bypassed | Skip refused even if the type were Optional; editor refuses Optional; prior evidence refused (JF-26 tests) |
+| M5 | Conditional applies only when its rule is true | Unanswered → Blocked with the question; No → Not applicable, not required; Yes → required |
+| M6 | Blocked shows reason and next action | Step 5 is Blocked; the step list shows Reason and Next action |
+| M7 | Skipped and replaced steps remain in history | Facilitator proposes v2, participant accepts: v1 is Superseded with Completed · Replaced · Skipped – allowed · Replaced · Replaced; v2 carries the closed steps |
+
+**Deterministic Next Action for participants (JF-27 · CAP-03 / CAP-20).** My PHOENIX shows one Next Action chosen by a fixed rule chain over stored records (`naCandidates` in `views/home.js`). No AI call, no ranking, no score: it works the same with AI switched off. The first tier with an item wins.
+
+| Tier | What counts | Order inside the tier |
+| --- | --- | --- |
+| 1 Safety / blocker | On the accepted pathway: an open Governance / Safety step, or a required step blocked only by things the participant fixes alone (answer its condition question, grant a permission it needs). A step also waiting for earlier steps, a date or a Reviewer is not Tier 1 until those clear. | Governance / Safety first, then step number |
+| 2 Earliest due required task | Accepted Action Workspace tasks (not offers awaiting acceptance, not declined, not done) and open Circle responsibilities assigned to the participant | Earliest due date; a task without a due date comes after every dated one |
+| 3 Pending decision | Match Brief consent, project clarification, sponsor-project items, evidence release decision, mentor feedback, a recommended pathway, a prior-evidence suggestion | Oldest first |
+| 4 Accepted pathway step | The lowest-numbered required step that is Available or In progress | One step |
+| 5 Optional | Open Circle vote, suggested profile change, an available Optional pathway step | Oldest first |
+
+**Tie rule (every tier):** the tier's key above → the time the item was created, assigned or received (earliest first; an item with no time comes after those with one) → record ID (alphabetical) → list order. The same records always give the same Next Action. Steps have availability dates, not due dates; due dates apply to tasks. Other roles keep their existing rule chain.
+
+**JF-27 tests (`scripts/smoke-roles.mjs`, `nextStepSmoke`).** N1: tier order on Mary Ellis's demo data. N2: tie rule (equal due dates resolved by created time, then ID; undated last). N3: with AI disabled (provider off, AI permission declined), Step 1 completed on the Pathway page → My PHOENIX shows "Complete step 2 of your pathway", with 0 AI calls and 0 network requests.
 
 **Prior evidence.** The pathway suggests matching approved evidence by words from the step's title and rule ("Existing evidence may satisfy this requirement: “Certified Community Facilitation – 2025”"). Nothing changes until the participant selects it (**Use this evidence**). Where review is needed: Evidence proposed → **Pending review** → Reviewer **Approve** → Satisfied by prior evidence (evidence, selected by, confirmed by and date kept) or **Return** with a reason. A Reviewer may also select and confirm evidence directly; a Facilitator or Mentor may only suggest it. A keyword match never completes a step on its own.
 
@@ -405,8 +435,9 @@ Screenshots: `assets/images/optional-purposes/before|after/`.
 
 **Route A: PHOENIX-assisted, steward-mediated.** Discovery → proposed match → Match Brief → steward review → Consent A → Consent B → introduction.
 
+- **Steward checks (JF-44).** Before approving, the steward confirms two checks: **relevance** (the brief's fit notes are shown) and **mandate** (each person's role here, and a Partner's mandate and its expiry). Both are recorded with who and when; approval is refused without them.
 - Steward approval opens a **14-day consent window**.
-- The introduction becomes active only when both people have consented. Contact details are released only then.
+- Each person consents separately. The introduction becomes active only when both have consented. Only then does each see the other's **name and email address** — no phone number, address or other contact details. Nothing is shown after only one consent.
 - Before that point, a proposal ends without an outcome when one of the following happens:
 
 | How it ends                                      | Match status |
@@ -430,14 +461,21 @@ Collaborator matches for a project requirement are recorded automatically:
 - If the project's Action Room already exists: `INTRODUCTION_LINKED_EXISTING`.
 - If the room is created later: `INTRODUCTION_CREATED_WORKSPACE`, set when it is created.
 
-**Route B: direct authorised collaboration.** No Match Brief. The proposer chooses an **authority source**, which PHOENIX verifies:
+**Route B: direct authorised collaboration (JF-44).** No Match Brief — only when all **five checks** pass:
 
-- same approved programme;
-- already share a Circle, Rope Team or Action Room;
-- same organization (known institutional collaborators);
-- the proposer leads existing work and is adding a known collaborator to it.
+| # | Check | Passes when |
+| --- | --- | --- |
+| 1 | Valid context | Both people have an active account and an active role in the card's programme |
+| 2 | Role or mandate | The authority source the inviter chose is true: they already share a Circle, Rope Team or Action Room; or are in the same organization; or the inviter leads existing work and adds a known collaborator to it. ("Same approved programme" is no longer a basis: it would let any two members qualify.) |
+| 3 | Invitation rights | The inviter leads a Circle, Rope Team or Action Room in the programme, or is a Facilitator there, or a Partner there with a valid, unexpired mandate |
+| 4 | Other-party consent | The invited person accepts. Nothing happens before that |
+| 5 | No restriction | Neither person's participation is paused (agreement not accepted) or suspended; if they are in different organizations, both allow `CROSS_ORG_DISCOVERY`; no open concern between them (Report a concern now has an optional **Person this concerns** field); no open dispute with them on opposite sides; the invited person has not declined a direct invitation from the inviter on this card |
 
-People in different organizations both need `CROSS_ORG_DISCOVERY`, and the other party must accept. The record keeps the initiator, context, authority source, invitation, consent time and resulting workspace. It is shown on the card and in **Match Briefs → Direct collaborations (Route B)**. After acceptance, the same four outcomes apply.
+**If any check fails, no direct invitation is sent.** A Match Brief is created for the card's steward instead, with the failed checks recorded; the other person is not contacted unless a steward approves it and then both consent (Route A). Accepting a direct invitation re-runs checks 1 and 5, so a restriction that arises in the meantime stops it. **Restriction reasons are private:** the steward and Organization Admin see them; the people involved see only the name of the failed check (for example "No restriction"), never another person's concern, dispute or agreement status. No contact details are released on Route B; the record keeps the initiator, context, authority source, the five check results, invitation, consent time and resulting workspace. It is shown on the card and in **Match Briefs → Direct collaborations (Route B)**. After acceptance, the same four outcomes apply.
+
+**JF-44 P0 acceptance tests (`scripts/smoke-roles.mjs`, `introRoutesSmoke`).** A1 steward approval needs the relevance and mandate checks. A2 no email before both consent (not even after one); afterwards name and email only. B1 "same programme" basis removed. B2 all five checks pass (Facilitator → Mentor sharing a Rope Team): invitation sent, no contact shown. B3 a participant who leads nothing has no invitation rights. B4 mentor → participant whose participation is paused: Match Brief for the steward, participant not contacted. B5 an open concern or an earlier decline stops an invitation; a concern raised later stops acceptance without naming it. B6 restriction reasons visible to the steward only.
+
+**Demo note.** Every participant in Excelsior University is currently at "Re-acceptance required" for Participant Agreement v3, so a direct invitation to any of them becomes a Match Brief until they accept v3.
 
 Screenshots: `assets/images/match-outcomes/before|after/`.
 

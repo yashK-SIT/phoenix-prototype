@@ -85,6 +85,7 @@ function incDetail(i, own) {
       dl([
         ["Description", h(i.desc)],
         ["Reported by", own ? nm(i.by) : "You"],
+        i.about && ["Person this concerns", nm(i.about)],
         ["Organization", h(ctxName(i.ctx))],
         ["Handled by", i.to === "platform" ? "Platform Administrator" : "Organization Admins of " + h(ctxName(i.ctx)) + (i.fwd ? " · forwarded to the Platform Administrator" : "")],
         ["Assigned to", i.owner ? nm(i.owner) : "Unassigned"],
@@ -126,12 +127,17 @@ F.incfwd = (d) => {
   toast("Forwarded to the Platform Administrator.");
   ok();
 };
+// JF-44: the optional person a concern is about — people active in this context, never the reporter.
+const incAboutOpts = () =>
+  [...new Set(S.assign.filter((a) => a.ctx === ctxId() && a.status === "Active" && a.pid !== myId()).map((a) => a.pid))].map((p) => [p, P(p).name]);
+// JF-44: an open (not Closed) concern in context c that one of the two people raised about the other.
+const incBetween = (x, y, c) => S.incidents.some((i) => i.ctx === c && i.state !== "Closed" && ((i.by === x && i.about === y) || (i.by === y && i.about === x)));
 A.incNew = () => {
   clearF("inc");
   modal(
     "Report an incident",
     () =>
-      `<form data-f="inc" class="col fgap" novalidate>${fi("inc", "kind", "Type", { type: "select", req: true, ph: "Select", opts: ["Conduct concern", "Safety risk", "Privacy / data concern", "AI output concern", "Rights or access issue", "Other"] })}${fi("inc", "where", "Where did it happen?", { req: true })}${fi("inc", "desc", "What happened?", { type: "textarea", rows: 4, req: true })}${banner("info", "", (routeTo() === "platform" ? "Only the Platform Administrator sees this report, not the other admins of your organization." : "Only your Organization Admin sees this report.") + " Reporting never depends on payment status.")}<div class="actions"><span></span><button class="btn btn-p" type="submit">Submit report</button></div></form>`,
+      `<form data-f="inc" class="col fgap" novalidate>${fi("inc", "kind", "Type", { type: "select", req: true, ph: "Select", opts: ["Conduct concern", "Safety risk", "Privacy / data concern", "AI output concern", "Rights or access issue", "Other"] })}${fi("inc", "where", "Where did it happen?", { req: true })}${fi("inc", "about", "Person this concerns (optional)", { type: "select", ph: "Not about a specific person", opts: incAboutOpts(), help: "Only the people who handle this report see it. While it is open, direct invitations between you and this person are not allowed." })}${fi("inc", "desc", "What happened?", { type: "textarea", rows: 4, req: true })}${banner("info", "", (routeTo() === "platform" ? "Only the Platform Administrator sees this report, not the other admins of your organization." : "Only your Organization Admin sees this report.") + " Reporting never depends on payment status.")}<div class="actions"><span></span><button class="btn btn-p" type="submit">Submit report</button></div></form>`,
   );
 };
 F.inc = (d) => {
@@ -150,6 +156,7 @@ F.inc = (d) => {
     ctx: ctxId(),
     to,
     where: d.where,
+    about: d.about || null,
     kind: d.kind,
     desc: d.desc,
     state: "Reported",

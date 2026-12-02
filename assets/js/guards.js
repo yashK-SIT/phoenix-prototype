@@ -418,6 +418,9 @@ const G = {
     ["P", "C", "F", "M"].includes(role())
       ? cardOpenFor(d.id, "direct collaboration is")
       : "direct collaboration is proposed by a programme member from an opportunity",
+  // JF-44 Route A: only the assigned steward records the relevance and mandate checks and approves.
+  mbApprove: (d) => G.mbState({ ...d, v: "Awaiting consent" }),
+  mbap: (d) => G.mbState({ ...d, v: "Awaiting consent" }),
   mbState: (d) => {
     const m = byId("matches", d.id);
     return (
@@ -492,11 +495,14 @@ const G = {
     const p = c && (c.proposals || []).find((x) => x.id === d.id);
     if (!p || p.to !== myId() || p.status !== "Awaiting consent" || !["Accepted", "Declined"].includes(d.v))
       return "only the invited party can respond";
-    return (
-      d.v === "Declined" ||
-      c.status === "Active" ||
-      "this card is " + c.status.toLowerCase() + ", so direct collaboration cannot be accepted"
-    );
+    if (d.v === "Declined") return true;
+    if (c.status !== "Active") return "this card is " + c.status.toLowerCase() + ", so direct collaboration cannot be accepted";
+    // JF-44: accepting re-runs the context and restriction checks; a change since the invitation stops it.
+    const c2 = p.ctx || c.ctx;
+    if (!rbActive(p.from, c2) || !rbActive(p.to, c2)) return "both people must still be active in " + ctxName(c2);
+    // The reason is not named: it may be another person's concern, dispute or agreement status.
+    const res = rbRestrictions(p.from, p.to, c2, c);
+    return !res.length || "a restriction now applies, so this invitation can no longer be accepted. A steward can review an introduction instead";
   },
   // evidence
   // JF-56: an active Evidence Review Authority (Reviewer bundle inside its dates), with no conflict, to whom the
@@ -1474,11 +1480,12 @@ Object.assign(G, {
     const s = p && p.steps[d.i];
     if (!s || p.pid !== myId() || p.state !== "Current")
       return "only the participant changes steps of their current pathway";
+    // JF-25: Mandatory, Conditional and Governance / Safety steps can never be skipped.
     if (d.v === "skip")
-      return (
-        (s.type === "Optional" && !pwClosed(s) && !s.pend) ||
-        "only an open Optional step can be skipped"
-      );
+      return s.gov
+        ? "this step is a Governance / Safety prerequisite, so it can never be skipped — it must be completed"
+        : (s.type === "Optional" && !pwClosed(s) && !s.pend) ||
+            "only an open Optional step can be skipped";
     return s.st === "Skipped" || "there is nothing to undo on this step";
   },
   pwStart: (d) => {
