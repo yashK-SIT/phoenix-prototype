@@ -44,17 +44,21 @@ const LIFECYCLE = ['Active', 'Superseded', 'Withdrawn', 'Archived'];
 // a funder or a wider audience. Each grant is tied to this exact evidence item, its version and a stated purpose; a
 // new audience, named recipient or purpose is a separate release request with its own disclosure review.
 const REL_AUD = ['Internal', 'Named audience', 'Funder-safe', 'Public'];
+// JF-64: shown under the one audience list (core.js AUDS). The stored keys stay; funder sharing is a Named Audience
+// whose recipient is the programme funder, and the widest grant is all signed-in PHOENIX users, never the open web.
+const REL_AUD_NAME = { Internal: 'Organization', 'Named audience': 'Named Audience', 'Funder-safe': 'Named Audience', Public: 'All signed-in PHOENIX users' };
+const REL_FUNDER = 'the programme funder (Hartwell Foundation), for funder reports';
 const REL_AUD_LABEL = {
-  Internal: 'Internal — the organisation and programme',
-  'Named audience': 'Named audience — a person or organisation you name',
-  'Funder-safe': 'Funder-safe — funder reports (Hartwell Foundation)',
-  Public: 'Public / PHOENIX-visible — anyone on PHOENIX and the public showcase',
+  Internal: 'Organization — the organisation and its programme',
+  'Named audience': 'Named Audience — a person or organisation you name',
+  'Funder-safe': 'Named Audience: ' + REL_FUNDER,
+  Public: 'All signed-in PHOENIX users — not the open web',
 };
 // Old audience names. "Public showcase" is never carried over: it needs a new Public request and check.
 const REL_OLD = { 'Organisation report': 'Internal', 'Funder report': 'Funder-safe' };
 const relAudOf = s => (REL_AUD.includes(s) ? s : REL_OLD[s] || (/public|showcase/i.test(s || '') ? 'Public' : /named/i.test(s || '') ? 'Named audience' : /organi[sz]ation|internal/i.test(s || '') ? 'Internal' : 'Funder-safe'));
 const relOutside = a => a !== 'Internal'; // needs the owner's public/funder sharing permission
-const relGrantName = c => c.aud + (c.named ? ' (' + c.named + ')' : '');
+const relGrantName = c => audLbl(REL_AUD_NAME[c.aud] || c.aud, c.aud === 'Funder-safe' ? REL_FUNDER : c.named);
 // A grant is in effect only for the version it was given for, and for the confidentiality it covered; editing the
 // evidence (a new version) or raising its confidentiality reopens the release check.
 const evClear = (e, aud, named) => (e.cleared || []).find(c => c.aud === aud && (named == null || c.named === named) && confRank(e.conf) <= confRank(c.conf) && (c.ver || 1) === evVer(e));
@@ -876,7 +880,7 @@ A.relNew = d => {
   modal('Request a release', () => {
     const noC = relOutside(fv('rel', 'aud')) && consent(myId(), 'public') !== 'Granted';
     return `<form data-f="rel" class="col" style="gap:14px" novalidate>${errSum('rel')}<input type="hidden" name="id" value="${d.id}"><input type="hidden" name="ask" value="${h(d.ask || '')}">${ask ? banner('info', 'Requested by ' + nm(ask.requester), h(ask.audience || '') + (ask.purpose ? ' · ' + h(ask.purpose) : '')) : ''}
-  ${fi('rel', 'aud', 'Release audience', { type: 'select', req: true, ph: 'Select', ch: 'relAud', opts: REL_AUD.map(a => [a, REL_AUD_LABEL[a]]), help: 'Each audience is a separate grant. Internal approval does not allow sharing with a funder or anyone wider.' })}
+  ${fi('rel', 'aud', 'Release audience', { type: 'select', req: true, ph: 'Select', ch: 'relAud', opts: REL_AUD.map(a => [a, REL_AUD_LABEL[a]]), help: 'Each audience is a separate grant. Organization approval does not allow sharing with a funder or anyone wider. ' + AUD_WEB })}
   ${fv('rel', 'aud') === 'Named audience' ? fi('rel', 'named', 'Named recipient', { req: true, ph: 'e.g. Ward 7 residents’ association', help: 'The grant covers this person or organisation only.' }) : ''}
   ${fi('rel', 'purpose', 'Purpose of this release', { req: true, ph: 'e.g. Year-1 funder progress report', help: 'A different purpose later is a new request.' })}
   <div><span class="lbl">Covers</span><div>This evidence, version v${evVer(e)} <span class="cap">· a later version needs a new release check</span></div></div>
@@ -1193,15 +1197,7 @@ route('repository', 'repository', () => {
     st.page = 1;
     delete UI.p.rec;
   }
-  const vis = S.records.filter(
-    x =>
-      r === 'A' ||
-      x.owner === myId() ||
-      x.linked.some(l => {
-        const o = byId('circles', l) || byId('rooms', l) || byId('ropes', l);
-        return o && (memberOf(o) || r === 'A');
-      }),
-  );
+  const vis = S.records.filter(repoSees);
   const plain = s => String(s).replace(/<[^>]+>/g, '');
   const used = S.records.reduce((a, x) => a + x.sizeMB, 0);
   return (
@@ -1265,12 +1261,18 @@ A.repoView = d => {
       ])}${aiBlock ? banner('warn', 'AI extraction and broader sharing blocked', 'Recording consent is missing for at least one participant.') : ''}<div class="row wrap repo-acts">${B(ic('download', 14) + 'Export with metadata', 'repoExport', { id: x.id })}${can_ ? B('Upload corrected version', 'repoCorrect', { id: x.id }) : ''}${can_ && x.state !== 'Deletion requested' ? CB(ic('trash', 14) + 'Request deletion', 'repoDel', { id: x.id }, 'Request deletion of this record? An Organization Admin approves it; the audit entry is preserved.') : ''}${role() === 'A' && x.state === 'Deletion requested' ? B('Approve deletion', 'repoDelOk', { id: x.id }, 'btn-d btn-sm') : ''}</div>`,
   );
 };
-A.repoExport = d => {
-  audit('Record exported', d.id, 'with metadata and audit summary');
-  toast('Export prepared with metadata and audit summary.');
-  UI.modal = null;
-  ok();
-};
+// JF-63: a real export — preview of authorised fields and content, reason, access check at generation, manifest
+// (documents.js expOpen / expBuild).
+A.repoExport = d => A.expOpen({ k: 'rec', id: d.id });
+// Who sees a repository record: its owner, an Organization Admin, or a member of a space it is linked to.
+const repoSees = x =>
+  !!x &&
+  (role() === 'A' ||
+    x.owner === myId() ||
+    x.linked.some(l => {
+      const o = byId('circles', l) || byId('rooms', l) || byId('ropes', l);
+      return o && memberOf(o);
+    }));
 A.repoCorrect = d => {
   const x = byId('records', d.id);
   x.versions = x.versions || [{ ver: 1, note: 'Original' }];
@@ -1381,7 +1383,10 @@ const hvDecideWhy = x =>
             : '';
 // Release of an approved Harvest is a separate, later decision per audience, made by the Organization Admin.
 const HV_AUD = ['Funder report', 'Public showcase', 'Organisation report'];
-const hvRelStr = x => [(x.cleared || []).length ? 'Cleared: ' + x.cleared.map(c => c.aud).join('; ') : 'Not cleared', x.relReq ? 'Release requested: ' + x.relReq : ''].filter(Boolean).join(' · ');
+// JF-64: Harvest audiences shown under the one audience list (stored keys unchanged).
+const HV_AUD_NAME = { 'Funder report': 'Named Audience: the programme funder (funder report)', 'Public showcase': 'All signed-in PHOENIX users (showcase — not the open web)', 'Organisation report': 'Organization (organisation report)' };
+const hvAudLbl = a => HV_AUD_NAME[a] || a;
+const hvRelStr = x => [(x.cleared || []).length ? 'Cleared: ' + x.cleared.map(c => hvAudLbl(c.aud)).join('; ') : 'Not cleared', x.relReq ? 'Release requested: ' + hvAudLbl(x.relReq) : ''].filter(Boolean).join(' · ');
 // Approved Harvests cleared for `audience` — for sponsor and public reports.
 const hvReleasedTo = audience => S.harvests.filter(x => ['Approved', 'Released'].includes(x.state) && (x.cleared || []).some(c => c.aud === audience));
 // Dissent and minority views are kept as their own entries: later edits and approval never remove them.
@@ -1403,10 +1408,10 @@ function hvReleaseCard(x, comp) {
     'Release',
     'A separate decision after approval, for one audience at a time. The Organization Admin decides.',
     `<p class="hv-rel">${h(hvRelStr(x))}</p>` +
-      (x.state === 'Released' ? `<p class="cap">Released ${x.releasedAt ? fmt(x.releasedAt) + ' ' : ''}after the Organization Admin cleared it for ${h((x.cleared || []).map(c => c.aud).join(', '))}. Other audiences need their own clearance.</p>` : '') +
-      (hvDone(x) && comp && !pend && open.length ? `<div class="row wrap" style="gap:6px">${open.map(a => B('Request release: ' + a, 'hvRel', { id: x.id, v: 'Release requested', aud: a })).join('')}</div>` : '') +
+      (x.state === 'Released' ? `<p class="cap">Released ${x.releasedAt ? fmt(x.releasedAt) + ' ' : ''}after the Organization Admin cleared it for ${h((x.cleared || []).map(c => hvAudLbl(c.aud)).join(', '))}. Other audiences need their own clearance.</p>` : '') +
+      (hvDone(x) && comp && !pend && open.length ? `<div class="row wrap" style="gap:6px">${open.map(a => B('Request release: ' + h(hvAudLbl(a)), 'hvRel', { id: x.id, v: 'Release requested', aud: a })).join('')}</div>` : '') +
       (!hvDone(x) ? '<p class="cap">Available after a person approves the Harvest.</p>' : '') +
-      (pend && isReleaseReviewer() ? `<div class="row wrap" style="gap:6px;margin-top:8px">${B('Withhold', 'hvRelNo', { id: x.id })}${B('Release to ' + h(pend), 'hvRel', { id: x.id, v: 'Released', aud: pend }, 'btn-p btn-sm')}</div>` : pend ? '<p class="cap">Waiting for the Organization Admin.</p>' : ''),
+      (pend && isReleaseReviewer() ? `<div class="row wrap" style="gap:6px;margin-top:8px">${B('Withhold', 'hvRelNo', { id: x.id })}${B('Release to ' + h(hvAudLbl(pend)), 'hvRel', { id: x.id, v: 'Released', aud: pend }, 'btn-p btn-sm')}</div>` : pend ? '<p class="cap">Waiting for the Organization Admin.</p>' : ''),
   );
 }
 route('harvests', 'harvest', () => {

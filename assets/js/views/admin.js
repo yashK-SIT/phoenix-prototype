@@ -542,7 +542,7 @@ function usersTable(ctxFilter, canEdit, crud) {
       badges:
         pill(asgState(a)) +
         (asgState(a) !== a.status ? pill("Role: " + a.status, "p-grey") : "") +
-        a.bundles.map((b) => (b === "Reviewer" ? pill("Reviewer · " + (bundleState(a, b) === "Active" && bundleWin(a, b) && bundleWin(a, b).until ? "until " + fmt(bundleWin(a, b).until) : bundleState(a, b)), bundleState(a, b) === "Active" ? "p-grey" : "p-amber") : pill(b, "p-grey"))).join("") +
+        a.bundles.map((b) => (DATED_BUNDLES.includes(b) ? pill(b + " · " + (bundleState(a, b) === "Active" && bundleWin(a, b) && bundleWin(a, b).until ? "until " + fmt(bundleWin(a, b).until) : bundleState(a, b)), bundleState(a, b) === "Active" ? "p-grey" : "p-amber") : pill(b, "p-grey"))).join("") +
         (a.mandate
           ? pill(
               a.mandate.valid
@@ -856,7 +856,7 @@ A.userManage = (d) => {
       ],
     )}
  ${manageStates(a)}
- <form data-f="bund" class="adm-sec"><input type="hidden" name="id" value="${a.id}"><span class="lbl adm-sec-t">Specialist permission bundles</span><div class="adm-chks">${S.bundles.map((b) => `<label class="adm-chk"><input class="chk" type="checkbox" name="b" value="${b.name}" ${a.bundles.includes(b.name) ? "checked" : ""}><span class="adm-chk-t">${b.name}</span><span class="cap">· ${h(b.approval)}</span></label>`).join("")}</div><div class="f2">${fi("bund", "rvFrom", "Evidence Review Authority — active from", { type: "date", value: (bundleWin(a, "Reviewer") || {}).from || "", help: "Needed with the Reviewer bundle." })}${fi("bund", "rvUntil", "Evidence Review Authority — expires", { type: "date", value: (bundleWin(a, "Reviewer") || {}).until || "", help: a.bundles.includes("Reviewer") ? "Now: " + bundleState(a, "Reviewer") + "." : "Outside these dates the Reviewer bundle grants nothing." })}</div><span class="help">Higher-trust bundles need Programme/Organization Administrator approval and are not delegated at workspace level.</span><div class="actions"><span></span><button class="btn btn-s btn-sm" type="submit">Save bundles</button></div></form>
+ <form data-f="bund" class="adm-sec"><input type="hidden" name="id" value="${a.id}"><span class="lbl adm-sec-t">Specialist permission bundles</span><div class="adm-chks">${S.bundles.map((b) => `<label class="adm-chk"><input class="chk" type="checkbox" name="b" value="${b.name}" ${a.bundles.includes(b.name) ? "checked" : ""}><span class="adm-chk-t">${b.name}</span><span class="cap">· ${h(b.approval)}</span></label>`).join("")}</div><div class="f2">${fi("bund", "rvFrom", "Evidence Review Authority — active from", { type: "date", value: (bundleWin(a, "Reviewer") || {}).from || "", help: "Needed with the Reviewer bundle." })}${fi("bund", "rvUntil", "Evidence Review Authority — expires", { type: "date", value: (bundleWin(a, "Reviewer") || {}).until || "", help: a.bundles.includes("Reviewer") ? "Now: " + bundleState(a, "Reviewer") + "." : "Outside these dates the Reviewer bundle grants nothing." })}</div><div class="f2">${fi("bund", "raFrom", "Publication/Release Authority — active from", { type: "date", value: (bundleWin(a, "Release Authority") || {}).from || "", help: "Needed with the Release Authority bundle." })}${fi("bund", "raUntil", "Publication/Release Authority — expires", { type: "date", value: (bundleWin(a, "Release Authority") || {}).until || "", help: a.bundles.includes("Release Authority") ? "Now: " + bundleState(a, "Release Authority") + "." : "Outside these dates the Release Authority bundle grants nothing. It applies in this programme only." })}</div><span class="help">Higher-trust bundles need Programme/Organization Administrator approval and are not delegated at workspace level.</span><div class="actions"><span></span><button class="btn btn-s btn-sm" type="submit">Save bundles</button></div></form>
  ${["A", "C"].includes(roleBase(a.role)) ? `<form data-f="mand" class="adm-sec"><input type="hidden" name="id" value="${a.id}"><span class="lbl adm-sec-t">Mandate (authority to bind the organization)</span><div class="f2">${fi("mand", "scope", "Scope", { value: a.mandate?.scope, req: true })}${fi("mand", "until", "Valid until", { type: "date", req: true, value: a.mandate?.until })}</div><div class="actions">${a.mandate ? CB("Revoke mandate", "mandRevoke", { id: a.id }, "Revoke this mandate? Elevated access is removed; ordinary access continues.", "btn-d btn-sm") : "<span></span>"}<button class="btn btn-s btn-sm" type="submit">Grant / update mandate</button></div></form>` : ""}</div>`,
   );
 };
@@ -984,6 +984,22 @@ F.bund = (d) => {
     if (!was || was.from !== d.rvFrom || was.until !== d.rvUntil)
       audit("Evidence Review Authority dates set", a.id, P(a.pid).name + " · " + d.rvFrom + " → " + d.rvUntil);
   } else if (a.bundleDates) delete a.bundleDates.Reviewer;
+  // JF-61: the Publication/Release Authority (Release Authority bundle) has an active window too, scoped to this programme
+  if (nb.includes("Release Authority")) {
+    const e = {};
+    if (!d.raFrom) e.raFrom = "Enter the date the authority starts.";
+    if (!d.raUntil) e.raUntil = "Enter the date the authority expires.";
+    else if (d.raFrom && d.raUntil < d.raFrom) e.raUntil = "The expiry must be on or after the start date.";
+    if (Object.keys(e).length) {
+      UI.err.bund = e;
+      UI.form.bund = d;
+      return render();
+    }
+    const was = bundleWin(a, "Release Authority");
+    a.bundleDates = { ...(a.bundleDates || {}), "Release Authority": { from: d.raFrom, until: d.raUntil, by: myId(), at: now() } };
+    if (!was || was.from !== d.raFrom || was.until !== d.raUntil)
+      audit("Publication/Release Authority dates set", a.id, P(a.pid).name + " · " + ctxName(a.ctx) + " · " + d.raFrom + " → " + d.raUntil);
+  } else if (a.bundleDates) delete a.bundleDates["Release Authority"];
   a.bundles = nb;
   // evidence assigned to someone who no longer holds active authority goes to another eligible reviewer
   S.evidence.filter((e) => e.assignee === a.pid && evPending(e)).forEach(evConflictCheck);

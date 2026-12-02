@@ -211,18 +211,33 @@ const tech = (m) =>
   lvl(m).includes("T") || (lvl(m).includes("M") && role() === "T");
 // JF-56: a bundle counts only on an active assignment and inside its active window (a.bundleDates[b] = { from,
 // until }). The Reviewer bundle is the Evidence Review Authority: it must have dates, so without them it grants nothing.
+// JF-64 (CAP-02 / CAP-05 / CAP-19): one audience list, used by Documents, evidence, Learning Harvests, Visible Wins
+// and publication. Nothing in PHOENIX is on the open web: every audience needs sign-in, and the open web would need a
+// separate authorisation that does not exist in Alpha. Only items released to an audience reach the Explore board.
+const AUDS = ["Space", "Project", "Organization", "Named Audience", "All signed-in PHOENIX users"];
+const AUD_DESC = {
+  Space: "the members of the Circle, Rope Team or " + "workspace it belongs to",
+  Project: "the project team: its owner, steward and the members of its spaces",
+  Organization: "the organisation and its programme on PHOENIX",
+  "Named Audience": "only the person or organisation named",
+  "All signed-in PHOENIX users": "anyone signed in to PHOENIX, in any programme",
+};
+const AUD_WEB = "Not the open web: every audience needs sign-in. Open-web sharing would need a separate authorisation.";
+const audLbl = (a, named) => a + (a === "Named Audience" && named ? ": " + named : "");
+// JF-61: the Release Authority bundle (Publication/Release Authority) is dated the same way.
+const DATED_BUNDLES = ["Reviewer", "Release Authority"];
 const bundleWin = (a, b) => (a && a.bundleDates && a.bundleDates[b]) || null;
 const bundleActive = (a, b) => {
   if (!a || (a.status && a.status !== "Active") || !(a.bundles || []).includes(b)) return false;
   const w = bundleWin(a, b);
-  if (!w) return b !== "Reviewer";
+  if (!w) return !DATED_BUNDLES.includes(b);
   const t = today();
   return (!w.from || w.from <= t) && (!w.until || w.until >= t);
 };
 const bundleState = (a, b) => {
   const w = bundleWin(a, b);
   const t = today();
-  return !w ? (b === "Reviewer" ? "No dates" : "Active") : w.from && w.from > t ? "Not yet active" : w.until && w.until < t ? "Expired" : "Active";
+  return !w ? (DATED_BUNDLES.includes(b) ? "No dates" : "Active") : w.from && w.from > t ? "Not yet active" : w.until && w.until < t ? "Expired" : "Active";
 };
 const hasB = (b) => bundleActive(asg(), b);
 // Specialist authority without separate bundle holders: policies and products & payments are Platform Administrator
@@ -1175,6 +1190,8 @@ function navItems() {
   const always = () => {
     if (hasB("Reviewer") && r !== "F")
       items.push(["inbox", "Review inbox", "inbox"]);
+    // JF-61: holders of the Publication/Release Authority check approved project releases
+    if (hasB("Release Authority")) items.push(["relchecks", "Release checks", "check"]);
     // The module is named "Report a concern" for every role. An Organization Admin handles the context's cases and
     // reports their own concerns from the same page; those go to the Platform Administrator.
     if (isSafetyOwner()) items.push(["incidents", "Report a concern", "alert"]);
@@ -1348,6 +1365,7 @@ const GROUP = {
   ropeteams: "Work",
   rooms: "Work",
   inbox: "Work",
+  relchecks: "Work",
   mandate: "Work",
   opportunities: "Discover",
   matches: "Discover",
@@ -1531,6 +1549,7 @@ const SHORT = {
   org: "Org",
   admin: "Admin",
   inbox: "Inbox",
+  relchecks: "Checks",
   resources: "Guides",
   help: "Help",
   privacy: "Privacy",

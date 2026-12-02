@@ -172,6 +172,15 @@
 .pub-hist { margin-top: var(--s-3); font-size: var(--fs-sm); }
 .pub-hist summary { cursor: pointer; font-weight: 600; color: var(--primary-text); }
 .pub-hist p { margin: var(--s-2) 0 0; }
+/* JF-60: consent references on a Release record */
+.pub-cons { margin: 0; padding-left: 1.1em; display: flex; flex-direction: column; gap: 2px; }
+/* JF-63: export preview — included objects with ID, version and provenance */
+.exp-tbl { border: 1px solid var(--line); border-radius: var(--r-md); max-height: 280px; overflow: auto; font-size: var(--fs-sm); }
+.exp-r { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(140px, 2fr) 56px minmax(140px, 2fr); gap: var(--s-2); padding: var(--s-2) var(--s-3); border-top: 1px solid var(--line); align-items: start; }
+.exp-r:first-child { border-top: 0; }
+.exp-h { font-weight: 600; background: var(--surface-2); position: sticky; top: 0; }
+.exp-r > span { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .exp-r { grid-template-columns: 1fr; gap: 2px; } .exp-h { display: none; } }
 .pub-chk { align-items: flex-start; gap: 10px; cursor: pointer; }
 .pub-chk .col { gap: 2px; }
 .pub-desc { margin: 0 0 var(--s-3); white-space: pre-line; }

@@ -1923,3 +1923,8 @@
   background: var(--sunk);
   border-radius: var(--r-md);
 }
+
+/* JF-64: Visible wins — approval and release are separate */
+.win-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.win-row { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--s-3); padding: var(--s-3) 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.win-row:first-child { border-top: 0; padding-top: 0; }

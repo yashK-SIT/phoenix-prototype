@@ -213,7 +213,9 @@ function seed() {
         role: 'A',
         ctx: 'c1',
         status: 'Active',
-        bundles: [],
+        // JF-61: Publication/Release Authority for this programme (outside the seeded project's team)
+        bundles: ['Release Authority'],
+        bundleDates: { 'Release Authority': { from: '2026-10-01', until: '2027-09-30', by: 'p7', at: '2026-10-01T09:00' } },
         onb: { agreement: true, consents: true, profile: true, compass: true },
       },
       {
@@ -2445,6 +2447,7 @@ function seed() {
     bundles: [
       { name: 'Reviewer', desc: 'Approve evidence, evidence-linked milestones, custom pathways and adaptations outside a template’s rules.', limit: 'Not general programme authority.', approval: 'Programme/Org Admin' },
       { name: 'Project Lead', desc: 'Assign and approve tasks and milestones in a workspace; complete Learning Harvests.', limit: 'Only inside the workspace it is granted for.', approval: 'Circle/Workspace Owner within delegated limits' },
+      { name: 'Release Authority', desc: 'Publication/Release Authority: after the team approves a project release, verify consent, privacy, IP, redaction and the exact version; pass it or return it for correction with reasons.', limit: 'Cannot change the team decision, substitute a different version or overturn the vote; never checks a project they own, steward or could vote on.', approval: 'Programme/Org Admin' },
     ],
     supportQueries: [
       { id: 'sq1', ref: 'SR-0001', by: 'p11', t: 'How do I finish my Purpose Compass?', cat: 'Onboarding or agreement', ctx: 'c1', at: '2026-10-13T09:14:00.000Z', status: 'New', files: [], log: [{ at: '2026-10-13T09:14:00.000Z', by: 'p11', k: 'submitted' }] },

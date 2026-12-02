@@ -4,6 +4,7 @@
  * Requires: npx playwright, server on PHOENIX_URL (default http://127.0.0.1:8765)
  */
 import { chromium } from 'playwright';
+import fs from 'fs';
 
 const BASE = process.env.PHOENIX_URL || 'http://127.0.0.1:8765';
 
@@ -173,6 +174,31 @@ async function main() {
     await releaseGateSmoke(page, fails, ok);
   } catch (e) {
     fails.push('JF-58 release gate: ' + e.message);
+  }
+  try {
+    await releaseRecordSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-60 release record: ' + e.message);
+  }
+  try {
+    await releaseAuthoritySmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-61 release authority: ' + e.message);
+  }
+  try {
+    await protectedContentSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-62 protected content: ' + e.message);
+  }
+  try {
+    await exportControlSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-63 export controls: ' + e.message);
+  }
+  try {
+    await audienceSmoke(page, fails, ok);
+  } catch (e) {
+    fails.push('JF-64 audiences: ' + e.message);
   }
   try {
     await correctionSmoke(page, fails, ok);
@@ -1374,6 +1400,593 @@ async function learningReuseSmoke(page, fails, ok) {
     return memberOf(byId('rooms', 'ar1'), 'p1');
   });
   chk(r, 'an invited member joins the new cycle only by accepting');
+}
+
+// JF-60 (CAP-02 / CAP-13 / CAP-15, amends BF-21): a publication vote freezes the exact version, audience and purpose;
+// publishing creates a Release record (object ID, version, audience, purpose, approval, consent references, date,
+// state). Public Projects shows only the released version. Approval of one version cannot publish a later draft or
+// its underlying records. Corrections supersede; withdrawal keeps the record.
+async function releaseRecordSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-60: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data
+  await signInAs(page, 'p1'); // Mary owns the published seed project pr1 (accepts the current agreement)
+
+  // The seeded publication carries a complete Release record, and its frozen version matches what was live at boot.
+  let r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const x = pubRel(p);
+    return { pub: pubPublished(p), x, ver: x && pubVerOf(p, x.ver), changed: pubChanged(p), v: pubVote(p) };
+  });
+  const x0 = r.x || {};
+  chk(r.pub && x0.obj === 'pr1' && x0.ver === 1 && x0.hash && x0.aud && x0.purpose && x0.vote === 'pv1' && x0.approval && x0.consents.length >= 1 && x0.at && x0.state === 'Active' && r.ver && r.v.ver === 1 && r.v.aud && r.v.purpose && !r.changed, 'the seeded publication has a Release record with object ID, version, audience, purpose, approval, consent references, date and Active state; the vote froze the same version');
+
+  // A vote on an unchanged published version is refused.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const n = p.pub.votes.length;
+    F.pubv({ id: 'pr1', purpose: 'Again', closes: pollDefaultClose() });
+    return { n: p.pub.votes.length - n, can: pubCanCorrect(p) };
+  });
+  chk(r.n === 0 && !r.can, 'the same published version cannot be put to a new vote');
+
+  // Live changes after the release (new description, a file newly marked Public) do not reach Public Projects.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const desc0 = pubRelSnap(p).desc;
+    p.desc = 'Draft B: a new summary written after the release.';
+    const f = docIndex(p).find(d => !d.lock && !d.ev && d.h.docVis !== 'Public');
+    if (f) Object.assign(f.h, { docVis: 'Public', pubCtl: { ident: false, holders: [], ext: null, fin: false, redVer: null, by: 'p1', at: now() } }); // declared (JF-62)
+    save();
+    go('publicproject', { id: 'pr1' });
+    const txt = document.querySelector('main').innerText;
+    return { key: f && f.key, inDocs: !!f && pubDocs(p).some(d => d.key === f.key), snapDesc: pubRelSnap(p).desc === desc0, pageHasDraft: txt.includes('Draft B'), changed: pubChanged(p), rec: /Release record/.test(txt) && txt.includes(pubRel(p).purpose) };
+  });
+  const newKey = r.key;
+  chk(newKey && !r.inDocs && r.snapDesc && !r.pageHasDraft && r.changed && r.rec, 'changes and files marked Public after the release do not appear on the public page, which shows the Release record');
+
+  // A corrected version needs a purpose, then the vote freezes v2 with audience and purpose.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const n = p.pub.votes.length;
+    F.pubv({ id: 'pr1', purpose: '', closes: pollDefaultClose() });
+    const noPurpose = p.pub.votes.length - n;
+    F.pubv({ id: 'pr1', purpose: 'Share draft B with other programmes', closes: pollDefaultClose() });
+    const v = pubVote(p);
+    return { noPurpose, opened: p.pub.votes.length - n, v: { ver: v.ver, aud: v.aud, purpose: v.purpose, status: v.status, q: v.q }, stillPub: pubPublished(p) };
+  });
+  chk(r.noPurpose === 0 && r.opened === 1 && r.v.ver === 2 && r.v.aud && r.v.purpose === 'Share draft B with other programmes' && r.v.status === 'Open' && /v2/.test(r.v.q) && r.stillPub, 'a corrected-version vote needs a purpose and freezes v2, audience and purpose; v1 stays published while the team votes');
+
+  // The project changes again during the vote (draft C). The team approves; the owner publishes: only v2 (draft B) is released.
+  let st = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    p.desc = 'Draft C: written after the team voted.';
+    const v = pubVote(p);
+    v.eligibleSnap.forEach(pid => (v.votes[pid] = 0));
+    pubClose(p, 'all', true);
+    return pubState(p);
+  });
+  // JF-61: the independent Publication/Release Authority (Priya) passes the check before the owner can publish
+  await signInAs(page, 'p7');
+  await page.evaluate(() => F.prc({ id: 'pr1', ver: 'yes', consent: 'yes', privacy: 'yes', ip: 'yes', red: 'yes', dec: 'pass' }));
+  await signInAs(page, 'p1');
+  r = await page.evaluate(st => {
+    const p = byId('projects', 'pr1');
+    const v = pubVote(p);
+    F.pubp({ id: 'pr1', ok: 'yes', req: 'yes', dec: 'yes', ev: 'yes' });
+    const rels = pubRels(p);
+    const a = pubRel(p);
+    return { st, n: rels.length, ver: a.ver, desc: pubRelSnap(p).desc, purpose: a.purpose, vote: a.vote === v.id, supersedes: a.supersedes, old: rels[0].state, oldBy: rels[0].supersededBy === a.id };
+  }, st);
+  chk(r.st === 'chk' && r.n === 2 && r.ver === 2 && r.desc.startsWith('Draft B') && r.purpose === 'Share draft B with other programmes' && r.vote && r.supersedes === 'rel-pr1-1' && r.old === 'Superseded' && r.oldBy, 'approval of v2 publishes exactly v2 (not the later draft C); the new release supersedes the earlier one, which stays on record');
+
+  // The file marked Public before the v2 vote is now released, pinned to its approved file version.
+  r = await page.evaluate(k => {
+    const p = byId('projects', 'pr1');
+    const d = pubDocs(p).find(y => y.key === k);
+    if (!d) return { has: false };
+    const fl = fileGet(d.fid);
+    const v0 = d.pinVer;
+    if (fl) fileAddVersion(fl, { n: fl.n, mb: fl.mb, note: 'Later upload' });
+    const d2 = pubDocs(p).find(y => y.key === k);
+    return { has: true, pinned: !fl || (d2.pinVer === v0 && fl.ver === v0 + 1) };
+  }, newKey);
+  chk(r.has && r.pinned, 'a file in the released version is served at its approved file version, not a later upload');
+
+  // Withdrawal: out of Public Projects, record kept as Withdrawn; the owner can publish the same approved version again.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    A.pubUnpublish({ id: 'pr1' });
+    const w = pubRels(p).slice(-1)[0];
+    const out = { pub: pubPublished(p), wState: w.state, wEnd: !!w.endedAt, n: pubRels(p).length, st: pubState(p) };
+    F.pubp({ id: 'pr1', ok: 'yes', req: 'yes', dec: 'yes', ev: 'yes' });
+    const a = pubRel(p);
+    return { ...out, again: !!a && a.ver === 2 && a.id !== w.id && !a.supersedes, n2: pubRels(p).length, wKept: w.state === 'Withdrawn' };
+  });
+  chk(!r.pub && r.wState === 'Withdrawn' && r.wEnd && r.n === 2 && r.st === 'ok' && r.again && r.n2 === 3 && r.wKept, 'unpublishing marks the release Withdrawn and keeps it; republishing the same approval creates a new release of the same version');
+
+  // Projects published before Release records existed get one on migration; an approval without a frozen version cannot publish.
+  r = await page.evaluate(() => {
+    const src = byId('projects', 'pr1');
+    const v = { id: 'pvOld', q: 'Publish?', options: [...POLL_OPTIONS], votes: {}, eligibleSnap: [], rule: pollRule(null), opened: '2026-09-01T09:00', by: src.owner, closes: '2026-09-02T09:00', status: POLL_STATUS.pass, closedAt: '2026-09-02T09:00', result: 'Approved: legacy.' };
+    const a = { ...JSON.parse(JSON.stringify(src)), id: 'prOldA', pub: { votes: [JSON.parse(JSON.stringify(v))], state: 'Published', publishedAt: '2026-09-03T09:00', publishedBy: src.owner, show: { req: true, dec: true, ev: true } } };
+    const b = { ...JSON.parse(JSON.stringify(src)), id: 'prOldB', pub: { votes: [JSON.parse(JSON.stringify(v))] } };
+    S.projects.push(a, b);
+    pubMigrate();
+    const A_ = byId('projects', 'prOldA');
+    const B_ = byId('projects', 'prOldB');
+    const ra = pubRel(A_);
+    const out = { a: !!ra && ra.ver === 1 && !!ra.note && ra.at === '2026-09-03T09:00' && !('state' in A_.pub), bState: pubState(B_), bPub: pubPublished(B_) };
+    S.projects = S.projects.filter(p => !['prOldA', 'prOldB'].includes(p.id));
+    save();
+    return out;
+  });
+  chk(r.a && r.bState === 'priv' && !r.bPub, 'earlier publications get a Release record marked as migrated; an approval that froze no version needs a new vote');
+
+  // The project page shows the release record and history to the team.
+  r = await page.evaluate(() => {
+    go('project', { id: 'pr1' });
+    const t = document.querySelector('main').innerText;
+    return /Release record/.test(t) && /Earlier releases \(2\)/.test(t) && /Audience/.test(t) && /Purpose/.test(t);
+  });
+  chk(r, 'the project page shows the active Release record and earlier (superseded, withdrawn) releases');
+}
+
+// JF-61 (CAP-06 / CAP-13, amends BF-21): binding team decision plus a separately granted, dated, programme-scoped
+// Publication/Release Authority check (consent, privacy, IP, redaction, exact version). The authority passes or returns
+// for correction with reasons; it cannot change the decision or the version. Publish is refused until both pass.
+async function releaseAuthoritySmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-61: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data
+  await signInAs(page, 'p1');
+
+  // The seeded release predates the check and says so; Mary has no Release checks entry.
+  let r = await page.evaluate(() => {
+    const x = pubRel(byId('projects', 'pr1'));
+    return { note: x.check === null && /before the Publication\/Release Authority check existed/.test(x.checkNote), nav: navItems().some(i => i[0] === 'relchecks') };
+  });
+  chk(r.note && !r.nav, 'the seeded release is marked as published before the check existed; people without the authority have no Release checks entry');
+
+  // The team approves a corrected version: it waits for the check, and the owner's publish is refused.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    p.desc = 'Corrected summary for the release check.';
+    save();
+    F.pubv({ id: 'pr1', purpose: 'Share the corrected summary with other programmes', closes: pollDefaultClose() });
+    const v = pubVote(p);
+    v.eligibleSnap.forEach(pid => (v.votes[pid] = 0));
+    pubClose(p, 'all', true);
+    const st = pubState(p);
+    const n = pubRels(p).length;
+    F.pubp({ id: 'pr1', ok: 'yes', req: 'yes', dec: 'yes', ev: 'yes' });
+    return { st, refused: pubRels(p).length === n, guard: G.pubPublish({ id: 'pr1' }) !== true, holders: raEligible(p, v), notified: S.notifs ? S.notifs.some(x => x.pid === 'p7' && x.route === 'relcheck') : null };
+  });
+  chk(r.st === 'chk' && r.refused && r.guard && r.holders.includes('p7') && !r.holders.includes('p1') && !r.holders.includes('p2'), 'after the binding team vote the release waits for the check; publish is refused until it passes; only independent holders are eligible');
+
+  // Granting: the bundle needs dates and is audited; an Organization Admin grants it per programme.
+  await signInAs(page, 'p7');
+  r = await page.evaluate(() => {
+    const a = byId('assign', 'a2');
+    F.bund({ id: 'a2', b: ['Reviewer', 'Release Authority'], rvFrom: bundleWin(a, 'Reviewer') ? bundleWin(a, 'Reviewer').from : '2026-09-01', rvUntil: '2027-12-31' });
+    const noDates = !a.bundles.includes('Release Authority');
+    F.bund({ id: 'a2', b: ['Reviewer', 'Release Authority'], rvFrom: '2026-09-01', rvUntil: '2027-12-31', raFrom: '2026-11-01', raUntil: '2027-10-31' });
+    return { noDates, granted: bundleActive(a, 'Release Authority'), audited: S.audit.some(x => /Publication\/Release Authority dates set/.test(x.a || x.action || x.t || '')) || JSON.stringify(S.audit).includes('Publication/Release Authority dates set'), nav: navItems().some(i => i[0] === 'relchecks') };
+  });
+  chk(r.noDates && r.granted && r.audited && r.nav, 'the authority is a granted bundle with an active window (no dates, no authority), the grant is audited, and holders get Release checks');
+
+  // Recusal: Asha now holds the authority but stewards the project and could vote, so she cannot check it.
+  await signInAs(page, 'p2');
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const v = pubVote(p);
+    const n = (v.checks || []).length;
+    F.prc({ id: 'pr1', ver: 'yes', consent: 'yes', privacy: 'yes', ip: 'yes', red: 'yes', dec: 'pass' });
+    return { has: hasB('Release Authority'), can: raCan(p, v), why: raConflict(p, 'p2', v), n: (v.checks || []).length - n, st: pubState(p) };
+  });
+  chk(r.has && !r.can && /steward/.test(r.why) && r.n === 0 && r.st === 'chk', 'a holder who stewards (or could vote on) the project cannot check it');
+
+  // Priya (independent holder): a return needs reasons; a pass needs every control; neither changes the decision.
+  await signInAs(page, 'p7');
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const v = pubVote(p);
+    const before = JSON.stringify({ ver: v.ver, hash: v.hash, aud: v.aud, purpose: v.purpose, status: v.status, result: v.result, votes: v.votes });
+    F.prc({ id: 'pr1', ver: 'yes', consent: 'yes', privacy: 'yes', ip: 'yes', dec: 'pass' }); // redaction not verified
+    const partialPass = (v.checks || []).length;
+    F.prc({ id: 'pr1', ver: 'yes', dec: 'return', reasons: '' });
+    const noReason = (v.checks || []).length;
+    F.prc({ id: 'pr1', ver: 'yes', privacy: 'yes', ip: 'yes', red: 'yes', dec: 'return', reasons: 'The residents’ summary names two residents; record their consent or redact the names.', purpose: 'Something else', aud: 'Open web' });
+    const c = pubCheck(v);
+    const after = JSON.stringify({ ver: v.ver, hash: v.hash, aud: v.aud, purpose: v.purpose, status: v.status, result: v.result, votes: v.votes });
+    go('relchecks', {});
+    const q = document.querySelector('main').innerText;
+    return { partialPass, noReason, st: pubState(p), c: c && { status: c.status, consent: c.items.consent, by: c.by, ver: c.ver === v.ver }, same: before === after, queue: q.includes('Returned for correction') && q.includes(p.title) };
+  });
+  chk(r.partialPass === 0 && r.noReason === 0 && r.st === 'ret' && r.c && r.c.status === 'Returned' && r.c.consent === false && r.c.by === 'p7' && r.c.ver && r.same && r.queue, 'a pass needs every control and a return needs reasons; the return records the unverified control and leaves the decision, version, audience and purpose unchanged');
+
+  // The owner cannot publish a returned release or re-vote an unchanged one; they resubmit with what was corrected.
+  await signInAs(page, 'p1');
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const v = pubVote(p);
+    const n = pubRels(p).length;
+    const nv = p.pub.votes.length;
+    F.pubp({ id: 'pr1', ok: 'yes', req: 'yes', dec: 'yes', ev: 'yes' });
+    F.pubv({ id: 'pr1', purpose: 'x', closes: pollDefaultClose() });
+    const refused = pubRels(p).length === n && p.pub.votes.length === nv;
+    F.prs({ id: 'pr1', note: '' });
+    const noNote = pubState(p);
+    F.prs({ id: 'pr1', note: 'Both residents signed consent forms; recorded on the evidence item.' });
+    go('project', { id: 'pr1' });
+    const t = document.querySelector('main').innerText;
+    return { refused, noNote, st: pubState(p), last: pubCheck(v).status, card: /Release check history/.test(t) && /Awaiting the release check/.test(t) };
+  });
+  chk(r.refused && r.noNote === 'ret' && r.st === 'chk' && r.last === 'Resubmitted' && r.card, 'a returned release cannot be published or re-voted unchanged; the owner resubmits it with what was corrected and the history shows on the project');
+
+  // Expired authority grants nothing; with an active window Priya passes; then the owner publishes with the check on record.
+  await signInAs(page, 'p7');
+  r = await page.evaluate(() => {
+    const a = byId('assign', 'a7');
+    const keep = a.bundleDates['Release Authority'];
+    a.bundleDates['Release Authority'] = { ...keep, until: '2026-01-31' };
+    const expired = !hasB('Release Authority');
+    const p = byId('projects', 'pr1');
+    const n = pubVote(p).checks.length;
+    F.prc({ id: 'pr1', ver: 'yes', consent: 'yes', privacy: 'yes', ip: 'yes', red: 'yes', dec: 'pass' });
+    const blocked = pubVote(p).checks.length === n;
+    a.bundleDates['Release Authority'] = keep;
+    F.prc({ id: 'pr1', ver: 'yes', consent: 'yes', privacy: 'yes', ip: 'yes', red: 'yes', dec: 'pass' });
+    return { expired, blocked, st: pubState(p) };
+  });
+  chk(r.expired && r.blocked && r.st === 'ok', 'an expired authority cannot check; an active, independent one passes the check');
+  await signInAs(page, 'p1');
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    F.pubp({ id: 'pr1', ok: 'yes', req: 'yes', dec: 'yes', ev: 'yes' });
+    const x = pubRel(p);
+    go('publicproject', { id: 'pr1' });
+    const t = document.querySelector('main').innerText;
+    return { ver: x.ver, check: x.check && x.check.by === 'p7' && Object.values(x.check.items).every(Boolean), page: /Passed by Priya Nair/.test(t) };
+  });
+  chk(r.ver === 2 && r.check && r.page, 'once both have passed the owner publishes; the Release record and public page show the passed check');
+}
+
+// JF-62 (CAP-02 / CAP-11 / CAP-15): a majority vote cannot publish protected content without consent. Public files
+// carry a declaration (identifies people / others' material; financial or confidential data). Named people consent;
+// financial files are released only as a redacted version; testimony needs its Public grant; chat attachments are
+// made Public only by their poster. A later decline or withdrawal removes the file from display; audit stays.
+async function protectedContentSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-62: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data
+  await signInAs(page, 'p1');
+  const voteCheckPublish = async (purpose, desc) => {
+    await page.evaluate(([purpose, desc]) => {
+      const p = byId('projects', 'pr1');
+      p.desc = desc;
+      save();
+      F.pubv({ id: 'pr1', purpose, closes: pollDefaultClose() });
+      const v = pubVote(p);
+      v.eligibleSnap.forEach(pid => (v.votes[pid] = 0));
+      pubClose(p, 'all', true);
+    }, [purpose, desc]);
+    await signInAs(page, 'p7');
+    await page.evaluate(() => F.prc({ id: 'pr1', ver: 'yes', consent: 'yes', privacy: 'yes', ip: 'yes', red: 'yes', dec: 'pass' }));
+    await signInAs(page, 'p1');
+    await page.evaluate(() => F.pubp({ id: 'pr1', ok: 'yes', req: 'yes', dec: 'yes', ev: 'yes' }));
+  };
+
+  // Seeded release: declared files; the residents' summary carries its outside rights-holder consent as a reference.
+  let r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const s = pubRelSnap(p);
+    const res = s.files.find(f => /Residents-summary/.test(f.n));
+    // evidence files keep their own release rules (JF-58); every other released file carries a declaration
+    return { n: s.files.length, all: s.files.filter(f => !f.key.startsWith('ev:')).every(f => f.ctl), res: !!res && res.ctl.ident && !!res.ctl.ext, ref: pubRel(p).consents.some(c => /^File /.test(c.ref) && /residents’ association/.test(c.t)), changed: pubChanged(p) };
+  });
+  chk(r.n > 0 && r.all && r.res && r.ref && !r.changed, 'the seeded release carries each file’s declaration, and the rights-holder consent appears as a consent reference');
+
+  // Chat attachments: only the poster makes them Public; the owner (a manager) no longer can.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const xs = docIndex(p).filter(d => d.src === 'Chat attachment' && !d.lock);
+    const other = xs.find(d => d.by !== 'p1');
+    const own = xs.find(d => d.by === 'p1');
+    return { other: !!other, otherCan: other ? docCanVis(p, other) : null, ownCan: own ? docCanVis(p, own) : true };
+  });
+  chk(r.other && r.otherCan === false && r.ownCan, 'a chat attachment is made Public only by the person who posted it');
+
+  // Making a file Public asks for the declaration; identified people must consent; financial data needs redaction.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const priv = docIndex(p).filter(d => !d.lock && !d.ev && d.h.docVis !== 'Public' && docCanVis(p, d));
+    const a = priv[0];
+    const b = priv[1];
+    A.docVis({ id: 'pr1', k: a.key, v: 'Public' });
+    const asked = !!UI.modal && /Publication declaration/.test(UI.modal.title) && a.h.docVis !== 'Public';
+    UI.modal = null;
+    F.dvd({ id: 'pr1', k: a.key, pub: 'yes', ident: 'yes', fin: 'no' }); // nobody named: refused
+    const noHolder = a.h.docVis !== 'Public';
+    F.dvd({ id: 'pr1', k: a.key, pub: 'yes', ident: 'yes', fin: 'no', holders: ['p10'] });
+    F.dvd({ id: 'pr1', k: b.key, pub: 'yes', ident: 'no', fin: 'yes' });
+    const A_ = docFind(p, a.key);
+    const B_ = docFind(p, b.key);
+    window.__jf62 = { a: a.key, b: b.key };
+    return { asked, noHolder, aPub: A_.h.docVis === 'Public', aBlock: pcBlock(A_), bBlock: pcBlock(B_), excl: pubExcluded(p).map(x => x.d.key), notified: JSON.stringify(S).includes('asks your consent to publish') };
+  });
+  chk(r.asked && r.noHolder && r.aPub && r.aBlock === 'Awaiting consent' && r.bBlock === 'Needs a redacted version' && r.excl.length === 2 && r.notified, 'making a file Public asks for its declaration; a file identifying people waits for their consent and a financial file waits for a redacted version');
+  const keys = await page.evaluate(() => window.__jf62);
+
+  // Testimony evidence is left out without a Public release grant.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const e = pubEvidence(p)[0] || S.evidence.find(x => evProjects(x).includes(p) && x.docVis === 'Public');
+    const t0 = e.type;
+    e.type = 'I · Testimony / lived experience';
+    const out = { inSnap: pubSnap(p).evidence.some(x => x.id === e.id), shown: pubShowable(p).some(d => d.ev === e.id) };
+    e.type = t0;
+    return { ...out, back: pubSnap(p).evidence.some(x => x.id === e.id) };
+  });
+  chk(!r.inSnap && !r.shown && r.back, 'testimony evidence is excluded from releases and public display without its Public release grant');
+
+  // The team approves (unanimously) a new version: the protected files are not in it, even after check and publish.
+  await voteCheckPublish('Share the updated summary', 'Summary v2');
+  r = await page.evaluate(k => {
+    const p = byId('projects', 'pr1');
+    const s = pubRelSnap(p);
+    return { ver: pubRel(p).ver, a: s.files.some(f => f.key === k.a), b: s.files.some(f => f.key === k.b), shownA: pubDocs(p).some(d => d.key === k.a) };
+  }, keys);
+  chk(r.ver === 2 && !r.a && !r.b && !r.shownA, 'a unanimous team vote, checked and published, still does not publish the file awaiting consent or the unredacted financial file');
+
+  // Ana consents; a redacted version is uploaded. Both enter the next version — the financial file at its redacted version.
+  await signInAs(page, 'p10');
+  r = await page.evaluate(k => {
+    go('fileconsent', {});
+    const listed = document.querySelector('main').innerText.includes(docFind(byId('projects', 'pr1'), k.a).n);
+    A.pcDecide({ id: 'pr1', k: k.a, v: 'ok' });
+    return { listed, st: pcOf(docFind(byId('projects', 'pr1'), k.a)).holders[0].status };
+  }, keys);
+  chk(r.listed && r.st === 'Approved', 'the identified person sees the request under Publication consent and approves it');
+  await signInAs(page, 'p1');
+  r = await page.evaluate(k => {
+    const p = byId('projects', 'pr1');
+    const b = docFind(p, k.b);
+    const fl = fileGet(b.fid);
+    const v = fileAddVersion(fl, { n: 'redacted-' + fl.n, mb: fl.mb, note: 'Redacted' });
+    Object.assign(b.h.pubCtl, { redVer: v.ver, redBy: 'p1', redAt: now() });
+    save();
+    return { a: pcBlock(docFind(p, k.a)), b: pcBlock(docFind(p, k.b)), red: v.ver, inV2: pubDocs(p).some(d => d.key === k.a) };
+  }, keys);
+  const red = r.red;
+  chk(r.a === '' && r.b === '' && !r.inV2, 'after consent and redaction both files can be released, but only through a new version (not the published one)');
+  await voteCheckPublish('Share the consented and redacted files', 'Summary v3');
+  r = await page.evaluate(([k, red]) => {
+    const p = byId('projects', 'pr1');
+    const b = docFind(p, k.b);
+    fileAddVersion(fileGet(b.fid), { n: 'unredacted-again.xlsx', mb: 1, note: 'Later unredacted upload' });
+    const rel = pubRel(p);
+    const fb = pubDocs(p).find(d => d.key === k.b);
+    return { ver: rel.ver, a: pubDocs(p).some(d => d.key === k.a), bPin: fb && fb.pinVer === red, ref: rel.consents.some(c => /consent of Ana Lopez approved/.test(c.t)), redRef: rel.consents.some(c => /redacted version released/.test(c.t)), prev: pubRels(p).find(x => x.ver === 2).state };
+  }, [keys, red]);
+  chk(r.ver === 3 && r.a && r.bPin && r.ref && r.redRef && r.prev === 'Superseded', 'the corrected version supersedes the earlier one; the financial file is released only at its redacted version; consents are on the Release record');
+
+  // Ana withdraws consent: the file leaves public display at once; the release, history and audit stay.
+  await signInAs(page, 'p10');
+  await page.evaluate(k => A.pcDecide({ id: 'pr1', k: k.a, v: 'wd' }), keys);
+  await signInAs(page, 'p1');
+  r = await page.evaluate(k => {
+    const p = byId('projects', 'pr1');
+    return { shown: pubDocs(p).some(d => d.key === k.a), active: pubRel(p).ver === 3, inSnap: pubRelSnap(p).files.some(f => f.key === k.a), hist: p.history.some(x => /taken off the public page/.test(x.t)), audit: JSON.stringify(S.audit).includes('Publication consent withdrawn') };
+  }, keys);
+  chk(!r.shown && r.active && r.inSnap && r.hist && r.audit, 'a later withdrawal of consent removes the file from public display straight away; the release record, history and audit remain');
+}
+
+// JF-64 (CAP-02 / CAP-05 / CAP-19): one audience list (Space, Project, Organization, Named Audience, All signed-in
+// PHOENIX users; not the open web) across Documents, evidence, Harvests, wins and publication. Only released items
+// reach the Explore board, and authorisation is checked before any title, count or snippet. Win approval and release
+// are separate.
+async function audienceSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-64: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data
+  await signInAs(page, 'p1');
+
+  // One list, the same names everywhere; funder sharing is a Named Audience; nothing is the open web.
+  let r = await page.evaluate(() => ({
+    auds: AUDS,
+    ev: REL_AUD.map(a => relGrantName({ aud: a, named: a === 'Named audience' ? 'Ward 7 residents’ association' : null })),
+    hv: HV_AUD.map(hvAudLbl),
+    pub: PUB_AUD,
+    web: AUD_WEB,
+  }));
+  const okNames = s => /^(Space|Project|Organization|Named Audience|All signed-in PHOENIX users)\b/.test(s);
+  chk(JSON.stringify(r.auds) === JSON.stringify(['Space', 'Project', 'Organization', 'Named Audience', 'All signed-in PHOENIX users']) && r.ev.every(okNames) && r.hv.every(okNames) && r.ev[0] === 'Organization' && /^Named Audience: the programme funder/.test(r.ev[2]) && r.ev[3] === 'All signed-in PHOENIX users' && /not the open web/i.test(r.pub) && /Not the open web/.test(r.web), 'one frozen audience list; evidence, Harvest and publication audiences all use it (funder = Named Audience; widest = all signed-in PHOENIX users, not the open web)');
+
+  // Documents: explicit Space / Project / Organization; earlier Public files on the published project became Organization.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const rows = docIndex(p).filter(d => !d.ev && !d.lock && d.h.docVis === 'Public');
+    const migrated = rows.length > 0 && rows.every(d => d.h.docAud === 'Organization'); // before this test changes one
+    const f = docIndex(p).find(d => !d.lock && !d.ev && d.h.docVis === 'Public' && docCanVis(p, d));
+    A.docVis({ id: 'pr1', k: f.key, v: 'Project' });
+    window.__jf64 = f.key;
+    return { migrated, set: docFind(p, f.key).h.docAud === 'Project' && docAudOf(docFind(p, f.key)) === 'Project', opts: DOC_AUD_OPTS.map(o => o[1].split(' — ')[0]) };
+  });
+  const fk = await page.evaluate(() => window.__jf64);
+  chk(r.migrated && r.set && JSON.stringify(r.opts) === JSON.stringify(['Space', 'Project', 'Organization']), 'Documents offer Space, Project and Organization; files Public on the published project carried over as Organization');
+  await signInAs(page, 'p11'); // in the programme, not on the project team
+  r = await page.evaluate(k => {
+    const p = byId('projects', 'pr1');
+    const proj = docFind(p, k);
+    const org = docIndex(p).find(d => !d.ev && !d.lock && d.h.docAud === 'Organization');
+    return { team: docTeam(p), open: docCanOpen(p), proj: docSees(p, proj), org: !!org && docSees(p, org) };
+  }, fk);
+  chk(!r.team && r.open && !r.proj && r.org, 'a programme member outside the team sees Organization files but not Project files');
+
+  // Wins: approval does not release. Release names an audience; the board shows it only to that audience.
+  await signInAs(page, 'p1');
+  r = await page.evaluate(() => {
+    // a space Mary leads (approve and release are lead-only), and an onboarded programme member outside it
+    const x = S.rooms.find(y => inCtx(y) && roomLead(y.id) === true);
+    window.__jf64v = ['p3', 'p4', 'p13', 'p5'].find(pid => !memberOf(x, pid));
+    x.wins = x.wins || [];
+    x.wins.push({ t: 'Smoke win JF-64', status: 'Proposed', at: today(), release: null });
+    A.winApprove({ r: x.id, t: 'Smoke win JF-64' });
+    const w = x.wins.find(y => y.t === 'Smoke win JF-64');
+    const approvedOnBoard = boardItems().some(i => i.t === 'Smoke win JF-64');
+    F.wrel({ r: x.id, t: 'Smoke win JF-64', aud: 'Space' });
+    save();
+    window.__jf64r = x.id;
+    return { status: w.status, approvedOnBoard, rel: w.rel && w.rel.aud, member: boardItems().some(i => i.t === 'Smoke win JF-64'), legacy: boardItems().some(i => i.k === 'win' && /Organization/.test(i.src)) };
+  });
+  const rid = await page.evaluate(() => window.__jf64r);
+  const viewer = await page.evaluate(() => window.__jf64v);
+  chk(r.status === 'Approved' && !r.approvedOnBoard && r.rel === 'Space' && r.member && r.legacy, 'approving a win does not release it; a release names its audience; earlier released wins count as Organization');
+  await signInAs(page, viewer); // in the programme, not a member of that space
+  r = await page.evaluate(rid => {
+    const x = byId('rooms', rid);
+    go('board', {});
+    const all = boardItems();
+    return { member: memberOf(x), inBoard: all.some(i => i.t === 'Smoke win JF-64'), inDom: document.querySelector('main').innerText.includes('Smoke win JF-64'), count: +(document.querySelector('[data-v="all"] .cnt') || {}).textContent === all.length };
+  }, rid);
+  chk(!r.member && !r.inBoard && !r.inDom && r.count, 'a Space-released win is not shown or counted for someone outside the space');
+  await signInAs(page, 'p1');
+  await page.evaluate(rid => {
+    A.winRelOff({ r: rid, t: 'Smoke win JF-64' });
+    F.wrel({ r: rid, t: 'Smoke win JF-64', aud: 'Named Audience', named: 'Ward council' });
+  }, rid);
+  await signInAs(page, viewer); // in the programme, not a member of that space
+  const named = await page.evaluate(() => boardItems().some(i => i.t === 'Smoke win JF-64'));
+  await signInAs(page, 'p1');
+  r = await page.evaluate(rid => {
+    A.winRelOff({ r: rid, t: 'Smoke win JF-64' });
+    F.wrel({ r: rid, t: 'Smoke win JF-64', aud: 'Organization' });
+    const w = byId('rooms', rid).wins.find(y => y.t === 'Smoke win JF-64');
+    return { hist: (w.relHist || []).length, aud: w.rel.aud };
+  }, rid);
+  await signInAs(page, viewer); // in the programme, not a member of that space
+  const orgSees = await page.evaluate(() => boardItems().some(i => i.t === 'Smoke win JF-64'));
+  chk(!named && r.hist === 2 && r.aud === 'Organization' && orgSees, 'a Named Audience release never reaches the board; withdrawing keeps the history; an Organization release reaches the programme');
+
+  // Released work on the board: published projects and All-users releases reach every programme; Organization releases
+  // stay in their programme. Someone in another programme does not see this programme's Organization releases.
+  r = await page.evaluate(() => {
+    const items = boardItems();
+    const orgEv = evReleasedTo('Internal').filter(e => evCtx(e) === ctxId() && !evReleasedTo('Public').includes(e));
+    return { pub: items.some(i => i.k === 'rel' && i.t === pubRelSnap(byId('projects', 'pr1')).title), orgEv: orgEv.map(e => e.title), seen: orgEv.every(e => items.some(i => i.t === e.title)) };
+  });
+  const orgEvTitles = r.orgEv;
+  chk(r.pub && r.seen, 'the board shows the published project and work released to the Organization in this programme');
+  await signInAs(page, 'p18'); // another organisation's programme
+  r = await page.evaluate(t => {
+    const items = boardItems();
+    return { pub: items.some(i => i.k === 'rel' && i.t === pubRelSnap(byId('projects', 'pr1')).title), leak: t.some(x => items.some(i => i.t === x)), win: items.some(i => i.t === 'Smoke win JF-64') };
+  }, orgEvTitles);
+  chk(r.pub && !r.leak && !r.win, 'in another programme the board shows work released to all signed-in PHOENIX users, but not this programme’s Organization releases');
+}
+
+// Reads a stored (uncompressed) ZIP, as the prototype writes it: { path: Buffer }.
+function readZip(buf) {
+  const out = {};
+  let o = 0;
+  while (o + 30 <= buf.length && buf.readUInt32LE(o) === 0x04034b50) {
+    const sz = buf.readUInt32LE(o + 18);
+    const nl = buf.readUInt16LE(o + 26);
+    const xl = buf.readUInt16LE(o + 28);
+    const name = buf.slice(o + 30, o + 30 + nl).toString('utf8');
+    out[name] = buf.slice(o + 30 + nl + xl, o + 30 + nl + xl + sz);
+    o += 30 + nl + xl + sz;
+  }
+  return out;
+}
+// JF-63 (CAP-15 / CAP-20; extends BF-22): exports show a preview of included objects/versions and what is left out,
+// need a reason, recheck access and contents at generation, carry a manifest (text and Excel) with object, version and
+// provenance, leave out unauthorised fields, and are logged with who/when/why/context.
+async function exportControlSmoke(page, fails, ok) {
+  const chk = (c, m) => (c ? ok : fails).push('JF-63: ' + m);
+  await demoLogin(page, 'p2'); // fresh demo data
+  await signInAs(page, 'p1');
+  const grab = async (fn, arg) => {
+    const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.evaluate(fn, arg)]);
+    return { name: dl.suggestedFilename(), zip: readZip(fs.readFileSync(await dl.path())) };
+  };
+  const wellFormed = async xmls => page.evaluate(xs => xs.every(x => !new DOMParser().parseFromString(x, 'application/xml').querySelector('parsererror')), xmls);
+
+  // Documents: the button opens a preview (nothing is downloaded yet) with object IDs, versions and provenance.
+  let r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const nLog = () => (JSON.stringify(S.audit).match(/Export generated/g) || []).length;
+    const a0 = nLog();
+    A.docZip({ id: 'pr1' });
+    const b = expBuild('docs', 'pr1');
+    const unseen = docIndex(p).filter(d => (docVisOf(d) === 'Public' || d.h.docVis === 'Public') && !docSees(p, d));
+    const txt = document.querySelector('.modal, [role=dialog]') ? document.querySelector('.modal, [role=dialog]').innerText : '';
+    F.expx({ k: 'docs', id: 'pr1', sig: expSig(b), why: '' });
+    return { title: UI.modal && UI.modal.title, txt: /Included \(\d+\)/.test(txt) && /Why are you exporting this/.test(txt), rows: b.rows.every(x => /^File |:/.test(x.obj) && /^v\d+/.test(x.ver) && x.prov), hidden: b.hidden === unseen.length && !unseen.some(u => b.rows.some(x => x.x && x.x.key === u.key)), noLog: nLog() === a0 };
+  });
+  chk(r.title === 'Export preview' && r.txt && r.rows && r.hidden && r.noLog, 'the export opens a preview of included objects with ID, version and provenance; files you cannot open are only counted; no reason, no export');
+
+  // A change between preview and generation shows the preview again instead of exporting.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const sig = expSig(expBuild('docs', 'pr1'));
+    const f = docIndex(p).find(d => !d.lock && !d.ev && d.h.docVis !== 'Public' && docSees(p, d));
+    f.h.docVis = 'Public';
+    save();
+    const nLog = () => (JSON.stringify(S.audit).match(/Export generated/g) || []).length;
+    const a0 = nLog();
+    F.expx({ k: 'docs', id: 'pr1', sig, why: 'Sharing the survey files with the ward council' });
+    const txt = document.querySelector('.modal, [role=dialog]').innerText;
+    return { again: /changed since the preview/.test(txt), noLog: nLog() === a0 };
+  });
+  chk(r.again && r.noLog, 'contents are rebuilt at generation; if they changed since the preview, the preview is shown again and nothing is exported');
+
+  // Generate: ZIP with the files, MANIFEST.txt and a valid MANIFEST.xlsx; logged with who/why/context.
+  let g = await grab(() => {
+    const b = expBuild('docs', 'pr1');
+    F.expx({ k: 'docs', id: 'pr1', sig: expSig(b), why: 'Sharing the survey files with the ward council' });
+  });
+  let names = Object.keys(g.zip);
+  let man = (g.zip[names.find(n => n.endsWith('/MANIFEST.txt'))] || '').toString();
+  let xl = g.zip[names.find(n => n.endsWith('/MANIFEST.xlsx'))];
+  let parts = xl ? readZip(xl) : {};
+  let xmlOk = xl ? await wellFormed(Object.values(parts).map(b => b.toString())) : false;
+  r = await page.evaluate(() => JSON.stringify(S.audit.filter(x => JSON.stringify(x).includes('Export generated'))));
+  chk(/Export ID: ex/.test(man) && /Reason: Sharing the survey files/.test(man) && /Exported by: Mary Ellis/.test(man) && /Programme: /.test(man) && /Included \| File /.test(man) && ['[Content_Types].xml', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml'].every(p => parts[p]) && xmlOk && parts['xl/worksheets/sheet1.xml'].toString().includes('Object ID') && names.length >= 3 && /Export generated/.test(r) && /reason: Sharing the survey files/.test(r) && /Mary Ellis/.test(r), 'the ZIP holds the files, MANIFEST.txt and a well-formed MANIFEST.xlsx with export ID, exporter, programme, reason, object IDs and versions; the export is logged with who and why');
+
+  // Public Projects: only the released version; a file taken out of public view since release is left out, with the reason.
+  r = await page.evaluate(() => {
+    const p = byId('projects', 'pr1');
+    const s = pubRelSnap(p);
+    const f = docIndex(p).find(d => !d.ev && s.files.some(x => x.key === d.key));
+    f.h.docVis = 'Private';
+    save();
+    const b = expBuild('pub', 'pr1');
+    const out = b.rows.find(x => x.name === s.files.find(y => y.key === f.key).n && !x.inc);
+    return { n: b.rows.length === s.files.length, out: !!out && /No longer shown publicly/.test(out.why), vers: b.rows.every(x => s.files.some(y => 'v' + y.ver === x.ver)), rel: /^Release rel-/.test(b.rel), fname: f.n, fexc: b.fields.exc.length > 0 };
+  });
+  const gone = r.fname;
+  chk(r.n && r.out && r.vers && r.rel && r.fexc, 'the Public Projects export lists the released version only; files no longer public are left out with the reason; team-only fields are left out');
+  g = await grab(() => {
+    const b = expBuild('pub', 'pr1');
+    F.expx({ k: 'pub', id: 'pr1', sig: expSig(b), why: 'Archiving the public release for the programme report' });
+  });
+  names = Object.keys(g.zip);
+  man = (g.zip[names.find(n => n.endsWith('/MANIFEST.txt'))] || '').toString();
+  chk(!names.some(n => n.endsWith('/' + gone)) && new RegExp('Left out \\| File .*' + gone.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(man) && /Version: Release rel-/.test(man), 'the generated Public Projects ZIP leaves the withdrawn file out and records it in the manifest with the release version');
+
+  // Repository: a real export; content is left out where recording consent is missing; non-members cannot export.
+  await signInAs(page, 'p2');
+  g = await grab(() => {
+    A.repoExport({ id: 'rc4' });
+    const b = expBuild('rec', 'rc4');
+    F.expx({ k: 'rec', id: 'rc4', sig: expSig(b), why: 'Records request from the programme lead' });
+  });
+  names = Object.keys(g.zip);
+  man = (g.zip[names.find(n => n.endsWith('/MANIFEST.txt'))] || '').toString();
+  xl = g.zip[names.find(n => n.endsWith('/MANIFEST.xlsx'))];
+  parts = xl ? readZip(xl) : {};
+  chk(names.some(n => n.endsWith('/record-metadata.txt')) && !names.some(n => n.endsWith('/record-content.txt')) && /Left out \| Record rc4 \| Record content/.test(man) && /recording consent is missing/.test(man) && !!parts['xl/worksheets/sheet2.xml'] && parts['xl/worksheets/sheet2.xml'].toString().includes('Retention'), 'the Repository export is real: authorised metadata in text and Excel, with the record content left out because recording consent is missing');
+  await signInAs(page, 'p9');
+  r = await page.evaluate(() => ({ sees: repoSees(byId('records', 'rc4')), deny: expBuild('rec', 'rc4').deny, guard: G.repoExport({ id: 'rc4' }) }));
+  chk(!r.sees && !!r.deny && r.guard !== true, 'someone who cannot see a record cannot preview or generate its export');
 }
 
 main().catch((e) => {

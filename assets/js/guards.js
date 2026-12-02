@@ -332,6 +332,10 @@ const G = {
   },
   winApprove: (d) =>
     roomLead(d.r) || "only the project lead can approve a visible win",
+  // JF-64: releasing a win (to a named audience) is a separate step from approving it
+  winRelNew: (d) => roomLead(d.r) || "only the project lead can release a visible win",
+  wrel: (d) => roomLead(d.r) || "only the project lead can release a visible win",
+  winRelOff: (d) => roomLead(d.r) || "only the project lead can withdraw a win's release",
   msAchieve: () =>
     role() === "F" ||
     hasB("Reviewer") ||
@@ -2001,22 +2005,65 @@ Object.assign(G, {
   docZip: (d) =>
     docCanOpen(byId("projects", d.id)) ||
     "only people who can open this project download its Public files",
+  // JF-63: an export is previewed and generated only by someone who may export that object, checked each time
+  expOpen: (d) => {
+    const b = expBuild(d.k, d.id);
+    return !b.deny || b.deny;
+  },
+  expx: (d) => {
+    const b = expBuild(d.k, d.id);
+    return !b.deny || b.deny;
+  },
+  repoExport: (d) => repoSees(byId("records", d.id)) || "only people who can see this record export it",
+  // JF-62: the publication declaration is made by whoever may change the file's visibility; consent only by the person asked
+  docDecl: (d) => {
+    const p = byId("projects", d.id);
+    const x = docCanOpen(p) && docFind(p, d.k);
+    return (x && !x.ev && docCanVis(p, x)) || "only the person who shared a file, or a project manager, declares it";
+  },
+  dvd: (d) => {
+    const p = byId("projects", d.id);
+    const x = docCanOpen(p) && docFind(p, d.k);
+    return (x && !x.ev && docCanVis(p, x)) || "only the person who shared a file, or a project manager, declares it";
+  },
+  pcDecide: (d) => {
+    const x = docFind(byId("projects", d.id), d.k);
+    return (!!x && !!pcOf(x) && pcOf(x).holders.some((y) => y.pid === myId())) || "only the person asked decides on their consent";
+  },
 });
 // Public Projects (views/publish.js): a team vote first, then only the owner publishes; only Public files leave.
 Object.assign(G, {
+  // JF-60: a published project can be put to a new vote only for a corrected (changed) version
+  // JF-61: so can a release the authority returned, once the project has been corrected
   pubVoteNew: (d) => {
     const p = byId("projects", d.id);
     return (
-      (pubOpener(p) && ["priv", "no"].includes(pubState(p))) ||
+      (pubOpener(p) && (["priv", "no"].includes(pubState(p)) || pubCanCorrect(p) || pubRevote(p))) ||
       "only the project owner or its steward opens the team vote, on an accepted project with no open vote"
     );
   },
   pubv: (d) => {
     const p = byId("projects", d.id);
     return (
-      (pubOpener(p) && ["priv", "no"].includes(pubState(p))) ||
+      (pubOpener(p) && (["priv", "no"].includes(pubState(p)) || pubCanCorrect(p) || pubRevote(p))) ||
       "only the project owner or its steward opens the team vote, on an accepted project with no open vote"
     );
+  },
+  // JF-61: only an active, independent Publication/Release Authority in the programme checks; owners resubmit returns
+  prc: (d) => {
+    const p = byId("projects", d.id);
+    return (
+      (raCan(p, pubVote(p)) && pubState(p) === "chk") ||
+      "only an active Publication/Release Authority in this programme, independent of the project, checks an approved release"
+    );
+  },
+  pubResub: (d) => {
+    const p = byId("projects", d.id);
+    return (pubOpener(p) && pubState(p) === "ret") || "only the project owner or its steward resubmits a returned release";
+  },
+  prs: (d) => {
+    const p = byId("projects", d.id);
+    return (pubOpener(p) && pubState(p) === "ret") || "only the project owner or its steward resubmits a returned release";
   },
   pubCast: (d) => {
     const p = byId("projects", d.id);

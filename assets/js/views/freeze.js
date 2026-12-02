@@ -550,13 +550,51 @@ function boardItems() {
   (S.announcements || [])
     .filter(a => a.ctx === ctxId())
     .forEach(a => out.push({ k: 'ann', at: a.at, t: a.t, s: h(a.kind || 'Programme announcement'), who: 'Organization Admin', src: h(ctxShort(a.ctx)) + ' programme audience', act: '' }));
-  S.rooms
-    .filter(x => inCtx(x))
-    .forEach(x => (x.wins || []).filter(w => w.status === 'Approved' && w.release === 'Programme').forEach(w => out.push({ k: 'win', at: w.at, t: w.t, s: 'Approved win', who: h(x.name), src: 'Released to the programme audience', act: memberOf(x) ? L('Open ' + WL(), 'room', { id: x.id }) : '' })));
+  // JF-64: only items released to an audience the viewer belongs to reach the board. Each check runs before any
+  // title, count or snippet is built, so nothing outside the viewer's audiences is shown or counted.
+  S.rooms.forEach(x => (x.wins || []).filter(w => w.status === 'Approved' && winSees(x, w)).forEach(w => out.push({ k: 'win', at: winRel(w).at || w.at, t: w.t, s: 'Visible Win', who: h(x.name), src: 'Released to ' + h(audLbl(winRel(w).aud)), act: memberOf(x) ? L('Open ' + WL(), 'room', { id: x.id }) : '' })));
+  // Published projects: their release audience is all signed-in PHOENIX users (JF-60).
+  S.projects.filter(pubPublished).forEach(p => {
+    const r = pubRel(p);
+    const s = pubRelSnap(p);
+    out.push({ k: 'rel', at: r.at, t: s.title, s: 'Published project · ' + verLbl(r), who: h(ctxName(s.ctx)), src: 'Released to all signed-in PHOENIX users', act: L('Open', 'publicproject', { id: p.id }) });
+  });
+  // Learning Harvests released to the Organization (this programme) or to all signed-in PHOENIX users.
+  S.harvests
+    .filter(x => !x.personal && ['Approved', 'Released'].includes(x.state))
+    .forEach(x => {
+      const c = x.cleared || [];
+      const all = c.some(y => y.aud === 'Public showcase');
+      if (!all && !(c.some(y => y.aud === 'Organisation report') && hvCtx(x) === ctxId())) return;
+      out.push({ k: 'rel', at: x.releasedAt || x.approvedAt || '', t: x.scopeName || 'Learning Harvest', s: 'Learning Harvest', who: h(ctxName(hvCtx(x))), src: 'Released to ' + (all ? 'all signed-in PHOENIX users' : 'the Organization'), act: '' });
+    });
+  // Evidence with an Organization grant in this programme, or an All signed-in PHOENIX users grant (JF-58 rechecks
+  // the owner's current consent at this moment).
+  const evAll = evReleasedTo('Public');
+  [...new Set([...evAll, ...evReleasedTo('Internal').filter(e => evCtx(e) === ctxId())])].forEach(e =>
+    out.push({ k: 'rel', at: ((e.cleared || []).slice(-1)[0] || {}).at || '', t: e.title, s: 'Evidence · ' + h(e.type), who: h(ctxName(evCtx(e))), src: 'Released to ' + (evAll.includes(e) ? 'all signed-in PHOENIX users' : 'the Organization'), act: '' }),
+  );
   out.push(...spBoardItems());
   return out.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
 }
-const BOARD_KIND = { opp: ['Opportunity', 'megaphone', 't-purple', 'p-purple'], ann: ['Announcement', 'bell', 't-navy', 'p-navy'], win: ['Visible Win', 'flag', 't-teal', 'p-teal'] };
+const BOARD_KIND = { opp: ['Opportunity', 'megaphone', 't-purple', 'p-purple'], ann: ['Announcement', 'bell', 't-navy', 'p-navy'], win: ['Visible Win', 'flag', 't-teal', 'p-teal'], rel: ['Released work', 'globe', 't-navy', 'p-navy'] };
+// JF-64: who can see a released win. Named Audience releases go to that recipient only, never the board.
+// A win released before audiences were named ("Programme") counts as released to the Organization.
+const winRel = w => (w && (w.rel || (w.release === 'Programme' ? { aud: 'Organization', at: w.at, legacy: true } : null))) || null;
+function winSees(x, w) {
+  const rl = winRel(w);
+  if (!rl) return false;
+  const a = rl.aud;
+  if (a === 'All signed-in PHOENIX users') return true;
+  if (!inCtx(x)) return false;
+  if (a === 'Organization') return true;
+  if (a === 'Space') return memberOf(x);
+  if (a === 'Project') {
+    const pr = roomProject(x);
+    return memberOf(x) || (!!pr && docTeam(pr));
+  }
+  return false;
+}
 // One feed post.
 // Deliberately no reaction or comment bar: the board has no likes, comments or ranking (BF-15).
 function boardPost(x) {
@@ -570,11 +608,11 @@ route('board', 'any', () => {
   const list = UI.boardF === 'all' ? all : all.filter(x => x.k === UI.boardF);
   const f = (v, l) => `<button type="button" role="tab" aria-selected="${UI.boardF === v}" aria-controls="board-feed" class="tab ${UI.boardF === v ? 'on' : ''}" data-a="boardF" data-v="${v}">${l}<span class="cnt">${v === 'all' ? all.length : all.filter(x => x.k === v).length}</span></button>`;
   const feed =
-    `<div class="tabs board-f" role="tablist" aria-label="Show">${f('all', 'All')}${f('opp', 'Opportunities')}${f('ann', 'Announcements')}${f('win', 'Visible Wins')}</div>` +
-    `<div class="board-list" id="board-feed" role="tabpanel">${list.map(boardPost).join('') || empty('grid', 'Nothing on the board yet', 'Approved cards, sponsors’ projects, announcements and released wins appear here.')}</div>` +
-    `<p class="cap board-n">${ic('info', 13)} Composed only from records you are already allowed to see. No likes, followers, rankings, reputation or public comments.</p>`;
+    `<div class="tabs board-f" role="tablist" aria-label="Show">${f('all', 'All')}${f('opp', 'Opportunities')}${f('ann', 'Announcements')}${f('win', 'Visible Wins')}${f('rel', 'Released work')}</div>` +
+    `<div class="board-list" id="board-feed" role="tabpanel">${list.map(boardPost).join('') || empty('grid', 'Nothing on the board yet', 'Approved cards, sponsors’ projects, announcements and released work appear here.')}</div>` +
+    `<p class="cap board-n">${ic('info', 13)} Composed only from records released to an audience you belong to (Space, Project, Organization or all signed-in PHOENIX users). Not the open web. No likes, followers, rankings, reputation or public comments.</p>`;
   return (
-    head('Explore board', `What is happening in ${h(ctxName(ctxId()))}: approved opportunities and sponsors’ projects, programme announcements and released wins.`) +
+    head('Explore board', `What is happening in ${h(ctxName(ctxId()))}: approved opportunities and sponsors’ projects, programme announcements, released wins and released work.`) +
     `<div class="board-wrap board-solo"><div class="board-feed">${feed}</div></div>`
   );
 });
@@ -712,8 +750,8 @@ function relWork(pid) {
   return [
     ...S.rooms
       .filter(x => inCtx(x) && (x.members || []).some(m => m.pid === pid && relIn(m)))
-      .flatMap(x => (x.wins || []).filter(w => w.status === 'Approved' && w.release === 'Programme').map(w => ({ at: claimDay(w.at), t: w.t, s: 'Visible Win · ' + x.name }))),
-    ...S.projects.filter(p => inCtx(p) && p.owner === pid && p.pub && p.pub.state === 'Published').map(p => ({ at: claimDay(p.pub.publishedAt), t: p.title, s: 'Public project · owner' })),
+      .flatMap(x => (x.wins || []).filter(w => w.status === 'Approved' && winRel(w) && ['Organization', 'All signed-in PHOENIX users'].includes(winRel(w).aud)).map(w => ({ at: claimDay(w.at), t: w.t, s: 'Visible Win · ' + x.name }))),
+    ...S.projects.filter(p => inCtx(p) && p.owner === pid && pubPublished(p)).map(p => ({ at: claimDay(pubRel(p).at), t: p.title, s: 'Public project · owner' })),
   ].sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }
 // What each of you did in a shared space, from records both of you could already see there.

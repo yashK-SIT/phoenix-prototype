@@ -920,12 +920,63 @@ A.winApprove = (d) => {
   const x = byId("rooms", d.r);
   const w = x.wins.find((w) => w.t === d.t);
   if (!w) return;
-  // Approved + Programme release → appears on Explore board (Bulletin Board Lite, BF-15)
+  // JF-64: approving records the win; it is not released (and not on the Explore board) until a separate release
   w.status = "Approved";
-  w.release = "Programme";
   w.at = w.at || today();
   audit("Visible win approved", x.id, d.t);
-  toast("Approved. Released to the Explore board for this programme.");
+  toast("Approved. Release it to an audience when it should be shared.");
+  ok();
+};
+// ---- JF-64: Visible Wins — approval and release are separate. A release names one audience from the frozen list;
+// only released wins reach the Explore board, and only for people in that audience (freeze.js boardItems).
+const winOf = (d) => {
+  const x = byId("rooms", d.r);
+  return [x, x && (x.wins || []).find((w) => w.t === d.t)];
+};
+function winsCard(x, lead, ro) {
+  const ws = x.wins || [];
+  const row = (w) =>
+    `<li class="win-row"><div class="col"><b>${h(w.t)}</b><span class="cap">${h(w.status)}${w.at ? " · " + fmt(w.at) : ""}${winRel(w) ? " · released to " + h(audLbl(winRel(w).aud, winRel(w).named)) + (winRel(w).by ? " by " + nm(winRel(w).by) : "") + (winRel(w).legacy ? " (released before audiences were named)" : winRel(w).at ? " " + fmt(winRel(w).at) : "") : w.status === "Approved" ? " · approved, not released" : ""}</span></div><div class="row wrap" style="gap:6px">${!ro && lead && w.status === "Proposed" ? B("Approve", "winApprove", { r: x.id, t: w.t }, "btn-s btn-sm") : ""}${!ro && lead && w.status === "Approved" && !winRel(w) ? B("Release to an audience", "winRelNew", { r: x.id, t: w.t }, "btn-p btn-sm") : ""}${!ro && lead && winRel(w) ? CB("Withdraw release", "winRelOff", { r: x.id, t: w.t }, "Withdraw the release of “" + w.t + "”? It leaves the Explore board; the approval stays.", "btn-g btn-sm", "Withdraw") : ""}</div></li>`;
+  return card(
+    "Visible wins",
+    "Approving a win records it. Releasing it is a separate step that names who can see it; only released wins reach the Explore board.",
+    ws.length ? `<ul class="win-list">${ws.map(row).join("")}</ul>` : '<p class="cap">No visible wins recorded yet.</p>',
+    !ro && memberOf(x) ? B(ic("plus", 14) + "Record a visible win", "roomItem", { r: x.id, k: "wins" }) : "",
+  );
+}
+A.winRelNew = (d) => {
+  const [x, w] = winOf(d);
+  clearF("wrel");
+  modal("Release a visible win", () => `<form data-f="wrel" class="col" style="gap:14px" novalidate><input type="hidden" name="r" value="${x.id}"><input type="hidden" name="t" value="${h(w.t)}"><p class="cap">“${h(w.t)}” · approved ${fmt(w.at)}</p>${fi("wrel", "aud", "Audience", { type: "select", req: true, ph: "Select", ch: "wrelCh", opts: AUDS.map((a) => [a, a + " — " + AUD_DESC[a]]) })}${fv("wrel", "aud") === "Named Audience" ? fi("wrel", "named", "Named person or organisation", { req: true, ph: "e.g. Ward 7 residents’ association" }) : ""}${banner("info", "Who sees it", AUD_WEB + " A Named Audience release is shared with that recipient only and does not appear on the Explore board.")}<div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">Release</button></div></form>`);
+};
+A.wrelCh = (d, el) => {
+  snapForms();
+  UI.form.wrel = { ...(UI.form.wrel || {}), [el.name]: el.value };
+  render();
+};
+F.wrel = (d) => {
+  const [x, w] = winOf(d);
+  const rules = { aud: [["req", "Choose who can see it."], ["fn", { f: (v) => AUDS.includes(v), m: "Choose one of the listed audiences." }]] };
+  if (d.aud === "Named Audience") rules.named = [["req", "Name the person or organisation."]];
+  if (!validate("wrel", d, rules)) return render();
+  if (!w || w.status !== "Approved" || winRel(w)) return deny("only an approved, unreleased win can be released");
+  w.rel = { aud: d.aud, named: d.aud === "Named Audience" ? d.named.trim() : null, by: myId(), at: now() };
+  w.release = w.rel.aud;
+  audit("Visible win released", x.id, w.t + " · " + audLbl(w.rel.aud, w.rel.named));
+  UI.modal = null;
+  clearF("wrel");
+  toast("Released to " + audLbl(w.rel.aud, w.rel.named) + ".");
+  ok();
+};
+A.winRelOff = (d) => {
+  const [x, w] = winOf(d);
+  const rl = winRel(w);
+  if (!w || !rl) return ok();
+  (w.relHist = w.relHist || []).push({ ...rl, endedBy: myId(), endedAt: now() });
+  audit("Visible win release withdrawn", x.id, w.t + " · " + audLbl(rl.aud, rl.named));
+  w.rel = null;
+  w.release = null;
+  toast("Release withdrawn. The win stays approved.");
   ok();
 };
 // ---- Milestones and their evidence
@@ -1772,7 +1823,7 @@ function roomOverview(x, pr, lead, ro) {
             : "The project lead adds milestones.",
         ),
     L("Tasks & milestones", "room", { id: x.id, tab: "plan" }),
-  )}${reportsCard(pr, "rooms", x)}</div>
+  )}${winsCard(x, lead, ro)}${reportsCard(pr, "rooms", x)}</div>
   <aside class="ws-ov-rail" aria-label="Moving forward">${linkCard("rooms", x)}${stageGate(pr, "rooms", x)}${returnsCard(x)}${wsTeamCard("rooms", x)}</aside></div>`;
 }
 A.taskDecide = (d) => {

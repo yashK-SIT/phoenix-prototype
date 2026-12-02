@@ -6,7 +6,16 @@
 // (and the project owner, its steward and Organization Admins, except in a Rope Team).
 // A Private project is listed only for its team, and its Public files are shared with that team only.
 const DOC_ROLES = ["P", "M", "F", "C", "A"];
-const DOC_VIS = ["Public", "Private"];
+const DOC_VIS = ["Public", "Private", "Project", "Organization"];
+// JF-64: a file is shared with its Space (stored Private), the Project team, or the Organization (the programme's
+// Documents users), stored as docVis "Public" + docAud. All signed-in PHOENIX users only ever see a file through a
+// project release (views/publish.js). Earlier "Public" files without docAud count as Project.
+const docAudVals = (v) => (v === "Project" || v === "Organization" ? { docVis: "Public", docAud: v } : v === "Public" ? { docVis: "Public", docAud: "Project" } : { docVis: "Private" });
+const DOC_AUD_OPTS = [
+  ["Private", "Space — the people of this space"],
+  ["Project", "Project — the project team"],
+  ["Organization", "Organization — everyone in the programme who can open Documents"],
+];
 // The folder name the Documents module uses for every pack (the execution space is called Action Room everywhere).
 const DOC_ROOM = "Action Room";
 const docFolders = () => [
@@ -77,7 +86,12 @@ const docCanOpen = (p) =>
   inCtx(p) &&
   p.status !== "Draft" &&
   DOC_ROLES.includes(role()) &&
-  (projVis(p) === "Public" || docTeam(p) || docMgr(p));
+  (projVis(p) === "Public" || docTeam(p) || docMgr(p) || docHasOrg(p));
+// JF-64: a project with files shared with the Organization can be opened by the programme's Documents users, who see
+// only those files.
+const docHasOrg = (p) => docIndex(p).some((d) => !d.lock && d.h && d.h.docVis === "Public" && d.h.docAud === "Organization");
+// The project's own audience: All signed-in PHOENIX users once a version is released (JF-60), else its team.
+const projAudPill = (p) => (projVis(p) === "Public" ? `<span class="pill doc-vis p-green" title="${h(AUD_WEB)}">${ic("globe", 12)}Released to all signed-in PHOENIX users</span>` : `<span class="pill doc-vis p-grey">${ic("users", 12)}Project team only</span>`);
 const docProjects = () => S.projects.filter(docCanOpen);
 // Evidence keeps its own governance: only approved, programme-level, non-sensitive evidence can be Public.
 const evDocLock = (e) =>
@@ -356,11 +370,13 @@ function docSees(p, d) {
       : memberOf(d.sp) || docMgr(p) || spaceAdmin(docKind(d), d.sp)
   )
     return true;
-  return docVisOf(d) === "Public" && (projVis(p) === "Public" || docTeam(p));
+  // JF-64: Project files reach the project team; Organization files also reach the programme's Documents users
+  return docVisOf(d) === "Public" && (docTeam(p) || (docAudOf(d) === "Organization" && inCtx(p) && DOC_ROLES.includes(role())));
 }
 // The person who shared it, or a project manager, changes a file's visibility (never a locked one).
+// JF-62: a chat attachment is the poster's own message: only the person who posted it can make it Public.
 const docCanVis = (p, d) =>
-  !!d && !d.lock && docSees(p, d) && (d.by === myId() || docMgr(p));
+  !!d && !d.lock && docSees(p, d) && (d.by === myId() || (docMgr(p) && d.src !== "Chat attachment"));
 const docList = (p) => docIndex(p).filter((d) => docSees(p, d));
 const docPublic = (p) => docList(p).filter((d) => docVisOf(d) === "Public");
 const docFind = (p, k) => p && docIndex(p).find((d) => d.key === k);
@@ -371,8 +387,11 @@ const docSize = (mb) =>
       ? Math.max(1, Math.round(mb * 1024)) + " KB"
       : (+mb).toFixed(1) + " MB";
 const docIcon = (n) => (IMG_RE.test(n) ? "image" : "file");
-const docVisPill = (v) =>
-  `<span class="pill doc-vis ${v === "Public" ? "p-green" : "p-grey"}">${ic(v === "Public" ? "globe" : "lock", 12)}${v}</span>`;
+const docAudOf = (d) => (d.lock || docVisOf(d) !== "Public" ? "Space" : d.h && d.h.docAud === "Organization" ? "Organization" : "Project");
+const docVisPill = (v, a) => {
+  const t = v === "Public" ? a || "Project" : v === "Private" ? "Space" : a || v;
+  return `<span class="pill doc-vis ${t === "Space" || t === "Project" ? "p-grey" : "p-green"}" title="${h(AUD_DESC[t] || "")}">${ic(t === "Space" ? "lock" : t === "Project" ? "users" : "globe", 12)}${h(t)}</span>`;
+};
 const DOC_SUB = { ms: "Milestones", tk: "Tasks", dc: "Decisions" };
 const docItemName = (p, d) => {
   const x = d.sp;
@@ -628,9 +647,9 @@ function docListView() {
             meta: [
               "Owner <b>" + nm(p.owner) + "</b>",
               "<b>" + all.length + "</b> file" + (all.length === 1 ? "" : "s"),
-              "<b>" + pub + "</b> public",
+              "<b>" + pub + "</b> shared",
             ],
-            badges: docVisPill(projVis(p)) + pill(p.status),
+            badges: projAudPill(p) + pill(p.status),
             primary: L("Open", "documents", { id: p.id }, "btn btn-s btn-sm"),
           };
         },
@@ -670,13 +689,13 @@ function docHead(p, title, trail) {
       : "";
   const zip = pub.length
     ? B(
-        ic("download", 14) + "Download public files (" + pub.length + ")",
+        ic("download", 14) + "Download shared files (" + pub.length + ")",
         "docZip",
         { id: p.id },
         "btn-p btn-sm",
         'title="One ZIP file with every Public file of this project, in its folders"',
       )
-    : `<button type="button" class="btn btn-p btn-sm" disabled title="This project has no Public files yet">${ic("download", 14)}Download public files</button>`;
+    : `<button type="button" class="btn btn-p btn-sm" disabled title="No files are shared with the Project or Organization yet">${ic("download", 14)}Download shared files</button>`;
   return (
     crumbsHtml([["Documents", "documents", {}], ...trail]) +
     // on a folder the label would read as the folder's own visibility, so the project's goes in the subtitle there
@@ -688,20 +707,20 @@ function docHead(p, title, trail) {
         nm(p.owner) +
         " · " +
         h(p.status),
-      (trail.length > 1 ? "" : docVisPill(v)) + sw + zip,
+      (trail.length > 1 ? "" : projAudPill(p)) + sw + zip,
     ) +
     (v === "Private"
       ? banner(
           "info",
           "Private project",
-          "Only the project team sees this project. Its Public files are shared with the team until the team approves publication by vote and the owner publishes it; then they appear in Public Projects.",
+          "Each file is shared with its Space, the Project team or the Organization. Nothing here is on the open web. Files reach all signed-in PHOENIX users only when the team approves an exact version by vote and the owner publishes it; files shared later need a new vote.",
         )
       : banner(
           "ok",
           "Published",
           "This project is in " +
             L("Public Projects", "publicproject", { id: p.id }) +
-            ". Only its Public files are shown there.",
+            ", released to all signed-in PHOENIX users (not the open web). Only the files in its released version are shown there; in Documents each file keeps its own audience.",
         ))
   );
 }
@@ -725,7 +744,7 @@ function docProjectView(p) {
         k === "rope" &&
         spaces.rope.length &&
         !spaces.rope.some((o) => memberOf(o));
-      return `<button type="button" class="doc-fold" data-a="go" data-r="documents" data-id="${p.id}" data-f="${k}"><span class="tile ${tile}" aria-hidden="true">${ic(icon, 20)}</span><span class="doc-fold-t"><b>${h(label)}</b><span class="cap">${desc}</span>${names ? `<span class="cap doc-fold-sp">${names}</span>` : ""}</span><span class="doc-fold-n">${shut ? `<span class="cap">${ic("lock", 12)} Members only</span>` : `<b>${fs.length}</b><span class="cap">file${fs.length === 1 ? "" : "s"} · ${pub} public</span>`}</span></button>`;
+      return `<button type="button" class="doc-fold" data-a="go" data-r="documents" data-id="${p.id}" data-f="${k}"><span class="tile ${tile}" aria-hidden="true">${ic(icon, 20)}</span><span class="doc-fold-t"><b>${h(label)}</b><span class="cap">${desc}</span>${names ? `<span class="cap doc-fold-sp">${names}</span>` : ""}</span><span class="doc-fold-n">${shut ? `<span class="cap">${ic("lock", 12)} Members only</span>` : `<b>${fs.length}</b><span class="cap">file${fs.length === 1 ? "" : "s"} · ${pub} shared</span>`}</span></button>`;
     })
     .join("");
   return (
@@ -753,9 +772,9 @@ function docFilesView(p, list, k, withFolder) {
         " ",
       ),
     quick: {
-      label: "Visibility",
-      options: DOC_VIS.map((v) => [v, v]),
-      test: (d, v) => docVisOf(d) === v,
+      label: "Audience",
+      options: ["Space", "Project", "Organization"].map((v) => [v, v]),
+      test: (d, v) => docAudOf(d) === v,
     },
     filters: [
       withFolder && {
@@ -797,40 +816,19 @@ function docFilesView(p, list, k, withFolder) {
     row: (d) => {
       const v = docVisOf(d);
       const places = placeN[d.fid] || 0;
+      // JF-64: share with one named audience: Space, Project or Organization (never all PHOENIX users from here)
+      const cur = docAudOf(d);
       const sw = docCanVis(p, d)
-        ? v === "Public"
-          ? B(
-              ic("lock", 16) +
-                menuT(
-                  "Make Private",
-                  "Only the people of its space can open it",
-                ),
-              "docVis",
-              { id: p.id, k: d.key, v: "Private" },
-              "menu-i",
-              'role="menuitem"',
+        ? [
+            ["Private", "Space", "lock", "Only the people of its space can open it"],
+            ["Project", "Project", "users", "The project team can open it"],
+            ["Organization", "Organization", "globe", "Everyone in " + ctxName(p.ctx) + " who can open Documents"],
+          ]
+            .filter(([, a]) => a !== cur)
+            .map(([v, a, icon, help]) =>
+              CB(ic(icon, 16) + menuT("Share with: " + a, help), "docVis", { id: p.id, k: d.key, v }, "Share “" + d.n + "” with " + a + "? " + help + ". " + AUD_WEB, "menu-i", "Share"),
             )
-          : CB(
-              ic("globe", 16) +
-                menuT(
-                  "Make Public",
-                  projVis(p) === "Public"
-                    ? "Everyone in the programme can open it"
-                    : "The whole project team can open it",
-                ),
-              "docVis",
-              { id: p.id, k: d.key, v: "Public" },
-              "Make “" +
-                d.n +
-                "” Public? " +
-                (projVis(p) === "Public"
-                  ? "Everyone in " +
-                    ctxName(p.ctx) +
-                    " who can open Documents will be able to see and download it."
-                  : "Everyone in the project team will be able to see and download it."),
-              "menu-i",
-              "Make Public",
-            )
+            .join("")
         : "";
       return {
         lead: `<span class="tile t-soft" aria-hidden="true">${ic(docIcon(d.n), 16)}</span>`,
@@ -852,7 +850,9 @@ function docFilesView(p, list, k, withFolder) {
           d.ev ? "Record " + docSrcLink(d) : "",
         ],
         badges:
-          docVisPill(v) +
+          docVisPill(v, docAudOf(d)) +
+          // JF-62: what still stops a Public file from entering a release
+          (v === "Public" && !d.ev && !d.lock && pcBlock(d) ? `<span class="pill p-amber" title="${h(pcLine(pcOf(d)))}">${h(pcBlock(d))}</span>` : "") +
           (d.lock
             ? `<span class="doc-lock" title="${h(d.lock)}" aria-label="${h(d.lock)}">${ic("lock", 14)}</span>`
             : ""),
@@ -865,7 +865,12 @@ function docFilesView(p, list, k, withFolder) {
             "btn-s btn-sm",
             'aria-label="Download ' + h(d.n) + '"',
           ),
-        menu: sw + docFileMenu(p, d),
+        menu:
+          sw +
+          (v === "Public" && !d.ev && docCanVis(p, d)
+            ? B(ic("shield", 16) + menuT("Publication declaration", pcLine(pcOf(d)).replace(/<[^>]+>/g, "")), "docDecl", { id: p.id, k: d.key }, "menu-i", 'role="menuitem"')
+            : "") +
+          docFileMenu(p, d),
       };
     },
     empty: [
@@ -969,7 +974,7 @@ function docFolderView(p, f) {
         const n = all.filter((d) => d.sub === s && d.it === o.id);
         const pub = n.filter((d) => docVisOf(d) === "Public").length;
         const name = isMs || isDc ? o.t : taskKey(x, o) + " " + o.t;
-        return `<li><button type="button" class="doc-sub" data-a="go" data-r="documents" data-id="${p.id}" data-f="${f}" data-s="${s}" data-it="${o.id}"><span class="tile t-soft" aria-hidden="true">${ic("folder", 16)}</span><span class="doc-sub-t"><b>${h(name)}</b><span class="cap">${spaces.length > 1 ? h(x.name) + " · " : ""}${isMs ? "Due " + fmt(o.due) : nm(o.owner)}</span></span>${pill(isDc ? o.state : o.status)}<span class="cap doc-sub-n">${n.length} file${n.length === 1 ? "" : "s"} · ${pub} public</span>${ic("chevr", 16)}</button></li>`;
+        return `<li><button type="button" class="doc-sub" data-a="go" data-r="documents" data-id="${p.id}" data-f="${f}" data-s="${s}" data-it="${o.id}"><span class="tile t-soft" aria-hidden="true">${ic("folder", 16)}</span><span class="doc-sub-t"><b>${h(name)}</b><span class="cap">${spaces.length > 1 ? h(x.name) + " · " : ""}${isMs ? "Due " + fmt(o.due) : nm(o.owner)}</span></span>${pill(isDc ? o.state : o.status)}<span class="cap doc-sub-n">${n.length} file${n.length === 1 ? "" : "s"} · ${pub} shared</span>${ic("chevr", 16)}</button></li>`;
       })
       .join("");
     return (
@@ -1002,7 +1007,7 @@ function docFolderView(p, f) {
     const nTk = spaces.reduce((a, x) => a + (x.tasks || []).length, 0);
     const nDc = spaces.reduce((a, x) => a + (x.decisions || []).length, 0);
     const sub = (k, l, ic_, n, files) =>
-      `<li><button type="button" class="doc-sub" data-a="go" data-r="documents" data-id="${p.id}" data-f="room" data-s="${k}"><span class="tile t-navy" aria-hidden="true">${ic(ic_, 16)}</span><span class="doc-sub-t"><b>${l}</b><span class="cap">${n} folder${n === 1 ? "" : "s"}</span></span><span class="cap doc-sub-n">${files.length} file${files.length === 1 ? "" : "s"} · ${files.filter((d) => docVisOf(d) === "Public").length} public</span>${ic("chevr", 16)}</button></li>`;
+      `<li><button type="button" class="doc-sub" data-a="go" data-r="documents" data-id="${p.id}" data-f="room" data-s="${k}"><span class="tile t-navy" aria-hidden="true">${ic(ic_, 16)}</span><span class="doc-sub-t"><b>${l}</b><span class="cap">${n} folder${n === 1 ? "" : "s"}</span></span><span class="cap doc-sub-n">${files.length} file${files.length === 1 ? "" : "s"} · ${files.filter((d) => docVisOf(d) === "Public").length} shared</span>${ic("chevr", 16)}</button></li>`;
     top = card(
       "Folders",
       "",
@@ -1090,15 +1095,7 @@ A.docUpOpen = (d) => {
       ? `<div class="field"><span class="lbl">Visibility</span>${docVisPill("Private")}<span class="help">${DOC_ROPE_LOCK}</span></div><input type="hidden" name="vis" value="Private">`
       : fi("docup", "vis", "Visibility", {
           type: "select",
-          opts: [
-            ["Private", "Private — the people of this space"],
-            [
-              "Public",
-              projVis(p) === "Public"
-                ? "Public — everyone in the programme"
-                : "Public — the whole project team",
-            ],
-          ],
+          opts: DOC_AUD_OPTS,
           help: "You can change it later from the file’s menu.",
         })
   }
@@ -1136,7 +1133,7 @@ F.docUp = (d, form) => {
     mb: +(f.size / 1048576).toFixed(2),
     by: myId(),
     at: now(),
-    docVis: vis,
+    ...docAudVals(vis),
     blob: true,
   }));
   recs.forEach((r) => t.list.push(r));
@@ -1187,17 +1184,150 @@ A.docVis = (d) => {
   const p = byId("projects", d.id);
   const x = docFind(p, d.k);
   if (!x || !DOC_VIS.includes(d.v)) return render();
-  x.h.docVis = d.v;
-  audit("Document visibility changed", d.k, x.n + " · " + d.v);
+  // JF-64: Private = Space; Project or Organization (an older "Public" means Project)
+  const vals = docAudVals(d.v);
+  const aud = vals.docVis === "Public" ? vals.docAud : "Space";
+  // JF-62: sharing beyond the space asks for the file's publication declaration first (evidence keeps its own rules)
+  if (vals.docVis === "Public" && !x.ev && !x.h.pubCtl) return A.docDecl({ id: p.id, k: d.k, pub: vals.docAud });
+  x.h.docVis = vals.docVis;
+  if (vals.docAud) x.h.docAud = vals.docAud;
+  else delete x.h.docAud;
+  audit("Document audience changed", d.k, x.n + " · " + aud);
   if (x.by && x.by !== myId())
     notify(
       x.by,
-      me().name + " made “" + x.n + "” " + d.v + " in " + p.title,
+      me().name + " shared “" + x.n + "” with " + aud + " in " + p.title,
       "documents",
       { id: p.id, f: x.f },
     );
   UI.dvMenu = null;
-  toast("“" + x.n + "” is now " + d.v + ".");
+  toast("“" + x.n + "” is now shared with " + aud + ".");
+  ok();
+};
+
+// ---------- JF-62: protected content — consent, rights and financial redaction ----------
+// Each Public file carries a publication declaration (h.pubCtl): whether it identifies people or uses someone else's
+// material, the PHOENIX people who must consent (each approves or declines; they can withdraw later), an outside
+// rights-holder's recorded written consent, and whether it holds financial or confidential organisational data.
+// A file enters a release version only when it is declared, every named person has approved, and — for financial
+// data — a version marked Redacted exists; only that redacted version is released. A team vote never overrides this.
+// A later decline or withdrawal removes the file from public display straight away (views/publish.js).
+const PC_ST = { wait: "Awaiting consent", ok: "Approved", no: "Declined", wd: "Withdrawn" };
+const pcOf = (d) => (d && d.h && d.h.pubCtl) || null;
+const pcPool = (p) =>
+  [...new Set(S.assign.filter((a) => a.ctx === p.ctx && a.status === "Active").map((a) => a.pid))]
+    .filter((pid) => pid !== myId() && byId("people", pid))
+    .map((pid) => ({ pid, sub: roleName((S.assign.find((a) => a.pid === pid && a.ctx === p.ctx) || {}).role, p.ctx) }));
+// Why a non-evidence file cannot enter a release version now ('' = it can).
+const pcBlock = (d) => {
+  const c = pcOf(d);
+  if (!c) return "Publication declaration needed";
+  if (c.ident && c.holders.some((y) => y.status !== PC_ST.ok)) return c.holders.some((y) => [PC_ST.no, PC_ST.wd].includes(y.status)) ? "Consent declined or withdrawn" : "Awaiting consent";
+  if (c.fin && !c.redVer) return "Needs a redacted version";
+  return "";
+};
+// Why a file already released must leave public display (a later decline or withdrawal of consent).
+const pcPulled = (d) => {
+  const c = pcOf(d);
+  return !!c && c.ident && c.holders.some((y) => [PC_ST.no, PC_ST.wd].includes(y.status));
+};
+const pcLine = (c) =>
+  !c
+    ? "No publication declaration yet"
+    : [
+        c.ident ? "Identifies: " + [...c.holders.map((y) => nm(y.pid) + " (" + h(y.status) + ")"), c.ext ? h(c.ext.name) + " — outside PHOENIX, written consent: " + h(c.ext.how) : ""].filter(Boolean).join("; ") : "Identifies no one and uses no one else's material",
+        c.fin ? (c.redVer ? "Financial/confidential data — redacted version v" + c.redVer + " is the one released" : "Financial/confidential data — needs a redacted version") : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+A.docDecl = (d) => {
+  const p = byId("projects", d.id);
+  const x = docFind(p, d.k);
+  const c = pcOf(x);
+  clearF("dvd");
+  mselReset("dvd", "holders");
+  UI.dvMenu = null;
+  UI.form.dvd = { ident: c ? (c.ident ? "yes" : "no") : "", fin: c ? (c.fin ? "yes" : "no") : "", extName: (c && c.ext && c.ext.name) || "", extHow: (c && c.ext && c.ext.how) || "" };
+  if (c) UI.msel.dvd_holders = c.holders.map((y) => y.pid);
+  modal("Publication declaration", () => `<form data-f="dvd" class="col" style="gap:14px" novalidate>${errSum("dvd")}<input type="hidden" name="id" value="${p.id}"><input type="hidden" name="k" value="${h(d.k)}"><input type="hidden" name="pub" value="${h(d.pub || "")}">${banner("info", h(x.n), "Before a file can be part of a public release, say whether it identifies anyone or uses someone else's material, and whether it holds financial or confidential organisational data. A team vote never overrides the consent of the people it identifies.")}
+  ${fi("dvd", "ident", "Does it identify people, or use material that belongs to someone else (quotes, photos, testimony, third-party or community IP)?", { type: "select", req: true, ph: "Select", ch: "dvdCh", opts: [["yes", "Yes"], ["no", "No"]] })}
+  ${fv("dvd", "ident") === "yes" ? msel("dvd", "holders", "People on PHOENIX it identifies or whose material it uses", pcPool(p), [], { help: "Each is asked to approve. You consent for yourself by declaring it." }) + `<div class="f2">${fi("dvd", "extName", "Rights-holder outside PHOENIX (optional)", { ph: "e.g. Ward 7 residents’ association" })}${fi("dvd", "extHow", "How their written consent was obtained", { ph: "e.g. signed consent forms, 2 Oct" })}</div>` : ""}
+  ${fi("dvd", "fin", "Does it hold financial or confidential organisational data?", { type: "select", req: true, ph: "Select", ch: "dvdCh", opts: [["yes", "Yes"], ["no", "No"]] })}
+  ${fv("dvd", "fin") === "yes" ? banner("warn", "Only a redacted version is released", "Upload a redacted version of this file (Upload new version → mark it Redacted). The unredacted versions are never released.") : ""}
+  <div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">${d.pub ? ic("globe", 14) + "Declare and share with " + h(d.pub === "yes" ? "Project" : d.pub) : "Save declaration"}</button></div></form>`);
+};
+A.dvdCh = (d, el) => {
+  snapForms();
+  UI.form.dvd = { ...(UI.form.dvd || {}), [el.name]: el.value };
+  render();
+};
+F.dvd = (d) => {
+  const p = byId("projects", d.id);
+  const x = docFind(p, d.k);
+  if (!x || !docCanVis(p, x) || x.ev) return deny("only the person who shared a file, or a project manager, declares it");
+  const holders = [...new Set([].concat(d.holders || []))].filter((pid) => pid && pid !== myId());
+  const ident = d.ident === "yes";
+  const ext = ident && (d.extName || "").trim() ? { name: d.extName.trim(), how: (d.extHow || "").trim() } : null;
+  const rules = { ident: [["req", "Answer this question."]], fin: [["req", "Answer this question."]] };
+  if (ident) rules.holders = [["fn", { f: () => holders.length > 0 || !!ext, m: "Choose the people it identifies, or record a rights-holder outside PHOENIX." }]];
+  if (ident && ext) rules.extHow = [["req", "Say how their written consent was obtained."]];
+  if (!validate("dvd", d, rules)) return render();
+  const was = pcOf(x);
+  const old = was ? Object.fromEntries(was.holders.map((y) => [y.pid, y])) : {};
+  // people already asked keep their answer; new people are asked
+  x.h.pubCtl = {
+    ident,
+    holders: ident ? holders.map((pid) => old[pid] || { pid, status: PC_ST.wait, at: null }) : [],
+    ext,
+    fin: d.fin === "yes",
+    redVer: d.fin === "yes" ? (was && was.redVer) || null : null,
+    by: myId(),
+    at: now(),
+  };
+  if (d.pub) Object.assign(x.h, docAudVals(d.pub === "yes" ? "Project" : d.pub)); // JF-64: the audience chosen
+  x.h.pubCtl.holders.filter((y) => y.status === PC_ST.wait && !old[y.pid]).forEach((y) => notify(y.pid, me().name + " asks your consent to publish “" + x.n + "” from “" + p.title + "”.", "fileconsent", {}));
+  audit("Publication declaration", d.k, x.n + " · " + pcLine(x.h.pubCtl).replace(/<[^>]+>/g, "") + (d.pub ? " · made Public" : ""));
+  UI.modal = null;
+  clearF("dvd");
+  mselReset("dvd", "holders");
+  toast((d.pub ? "“" + x.n + "” is shared with " + (x.h.docAud || "Project") + ". " : "Declaration saved. ") + (pcBlock(x) ? "It enters a release once: " + pcBlock(x).toLowerCase() + " is resolved." : "It can be part of a release."));
+  ok();
+};
+// Consent requests addressed to me, across the projects of my programmes.
+const pcMine = () =>
+  S.projects.flatMap((p) =>
+    docIndex(p)
+      .filter((d) => pcOf(d) && pcOf(d).holders.some((y) => y.pid === myId()))
+      .map((d) => ({ p, d, y: pcOf(d).holders.find((y) => y.pid === myId()) })),
+  );
+route("fileconsent", "any", () => {
+  const list = pcMine();
+  const row = ({ p, d, y }) =>
+    lrow(
+      docIcon(d.n),
+      `<b>${h(d.n)}</b>`,
+      [h(p.title), "Declared by " + nm(pcOf(d).by), pcOf(d).fin ? "only a redacted version can be released" : "", y.at ? h(y.status) + " " + fmt(y.at) : ""].filter(Boolean).join(" · "),
+      `<span class="row wrap" style="gap:6px">${pill(y.status)}${y.status === PC_ST.wait || y.status === PC_ST.no || y.status === PC_ST.wd ? B("Approve", "pcDecide", { id: p.id, k: d.key, v: "ok" }, "btn-p btn-sm") : ""}${y.status === PC_ST.wait ? B("Decline", "pcDecide", { id: p.id, k: d.key, v: "no" }) : ""}${y.status === PC_ST.ok ? CB("Withdraw consent", "pcDecide", { id: p.id, k: d.key, v: "wd" }, "Withdraw your consent to publish “" + d.n + "”? If it is already public it is taken off the public page straight away; the record of your earlier consent stays.", "btn-s btn-sm", "Withdraw") : ""}</span>`,
+    );
+  return (
+    head("Publication consent", "Files in project releases that identify you or use your material. A team vote cannot publish them without your consent.") +
+    card("Your consent requests", list.length + "", list.map(row).join("") || '<p class="cap">No one has asked for your consent.</p>', "", "rec-list")
+  );
+});
+A.pcDecide = (d) => {
+  const p = byId("projects", d.id);
+  const x = docFind(p, d.k);
+  const y = x && pcOf(x) && pcOf(x).holders.find((z) => z.pid === myId());
+  if (!y || !PC_ST[d.v]) return deny("only the person asked decides on their consent");
+  const live = typeof pubDocs === "function" && pubDocs(p).some((z) => z.key === x.key);
+  Object.assign(y, { status: PC_ST[d.v], at: now() });
+  (y.log = y.log || []).push({ status: y.status, at: y.at });
+  const pulled = live && pcPulled(x);
+  if (pulled) p.history.push({ at: now(), by: myId(), t: "“" + x.n + "” taken off the public page: " + me().name + " " + y.status.toLowerCase() + " consent" });
+  [pcOf(x).by, p.owner].filter((pid, i, a) => pid && pid !== myId() && a.indexOf(pid) === i).forEach((pid) => notify(pid, me().name + " " + y.status.toLowerCase() + " consent to publish “" + x.n + "”" + (pulled ? "; it was taken off the public page" : "") + ".", "documents", { id: p.id, f: x.f }));
+  audit("Publication consent " + y.status.toLowerCase(), d.k, x.n + " · " + p.title + (pulled ? " · removed from public display" : ""));
+  UI.modal = null;
+  toast(y.status === PC_ST.ok ? "Consent given." : pulled ? "Recorded. The file is no longer shown publicly." : "Recorded.");
   ok();
 };
 
@@ -1269,7 +1399,7 @@ A.docHist = (d) => {
             B(ic("download", 14) + "Download", "docDl", { id: p.id, k: x.key, v: v.ver }, "btn-s btn-sm"),
           ]),
       )}<h3 class="h3">Filed in</h3><ul class="col" style="gap:4px;margin:0;padding-left:18px">${docPlaces(p, fl.id)
-        .map((r) => `<li>${h(docPath(p, r).join(" / "))} ${docVisPill(docVisOf(r))}${r.h && r.h.ref ? ' <span class="cap">by reference</span>' : ""}</li>`)
+        .map((r) => `<li>${h(docPath(p, r).join(" / "))} ${docVisPill(docVisOf(r), docAudOf(r))}${r.h && r.h.ref ? ' <span class="cap">by reference</span>' : ""}</li>`)
         .join("")}</ul><p class="cap">Every place shows the same file and its current version. Each keeps its own visibility, so you see only the places you can open.</p><div class="actions">${B("Close", "closeM")}</div></div>`,
     true,
   );
@@ -1285,6 +1415,7 @@ A.docVer = (d) => {
     return `<form data-f="docNv" class="col" style="gap:14px" novalidate><input type="hidden" name="id" value="${p.id}"><input type="hidden" name="k" value="${h(x.key)}">${banner("info", h(fl.n) + " · v" + fl.ver, "The new file becomes v" + (fl.ver + 1) + " of the same file. " + (n > 1 ? "It is filed in " + n + " places you can open, and every place that has it" : "Every place that has it") + " shows the new version. Earlier versions stay in its history.")}
   <div class="field"><label class="lbl" for="docnv_f">File <span class="req">*</span></label><input id="docnv_f" type="file" name="file" accept="${uploadAccept()}" class="input${fe("docnv", "file") ? " err" : ""}" style="padding:8px">${fe("docnv", "file") ? `<span class="emsg" role="alert">${ic("alert", 14)}${fe("docnv", "file")}</span>` : ""}<span class="help">${uploadRuleText()}.</span></div>
   ${fi("docnv", "note", "What changed", { req: true, max: 200, ph: "e.g. Added the October scores" })}
+  ${pcOf(x) && pcOf(x).fin ? fi("docnv", "red", "This version is the redacted one: financial and confidential details are removed. Only this version will be released.", { type: "checkbox" }) : ""}
   <div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">${ic("upload", 14)}Save as v${fl.ver + 1}</button></div></form>`;
   });
 };
@@ -1320,6 +1451,11 @@ F.docNv = (d, form) => {
   [...new Set(refs.map((r) => r.h.by).filter((pid) => pid && pid !== myId()))].forEach((pid) =>
     notify(pid, "New version v" + v.ver + " of “" + v.n + "” in " + p.title, "documents", { id: p.id, f: x.f }),
   );
+  // JF-62: a version marked Redacted is the only one of a financial/confidential file that can be released
+  if (pcOf(x) && pcOf(x).fin && d.red === "yes") {
+    Object.assign(x.h.pubCtl, { redVer: v.ver, redBy: myId(), redAt: now() });
+    audit("Redacted version marked", fl.id, "v" + v.ver + " · " + v.n + " is the version released");
+  }
   audit("Document version added", fl.id, "v" + v.ver + " · " + v.n + " · " + v.note + " · shown in " + refs.length + " place" + (refs.length === 1 ? "" : "s"));
   UI.modal = null;
   clearF("docnv");
@@ -1337,7 +1473,7 @@ A.docRef = (d) => {
     const pubOk = docVisOf(x) === "Public" || docMgr(p);
     return `<form data-f="docRf" class="col" style="gap:14px" novalidate><input type="hidden" name="id" value="${p.id}"><input type="hidden" name="k" value="${h(x.key)}">${banner("info", "The same file, not a copy", h(fl.n) + " (v" + fl.ver + ", file " + h(fl.id) + ") is filed in another folder by reference. A new version shows in every folder that has it.")}
   ${fi("docrf", "to", "Folder", { type: "select", req: true, ph: "Choose a folder", opts: docRefTargets(p, fl.id) })}
-  ${fi("docrf", "vis", "Visibility here", { type: "select", opts: pubOk ? [["Private", "Private — the people of that space"], ["Public", projVis(p) === "Public" ? "Public — everyone in the programme" : "Public — the whole project team"]] : [["Private", "Private — the people of that space"]], help: pubOk ? "Each place keeps its own visibility." : "This file is Private where it is now, so it can be filed elsewhere only as Private." })}
+  ${fi("docrf", "vis", "Visibility here", { type: "select", opts: pubOk ? DOC_AUD_OPTS : [DOC_AUD_OPTS[0]], help: pubOk ? "Each place keeps its own visibility." : "This file is Private where it is now, so it can be filed elsewhere only as Private." })}
   <div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit">${ic("link", 14)}File here</button></div></form>`;
   });
 };
@@ -1353,7 +1489,7 @@ F.docRf = (d) => {
   const [f, sid, s, it] = d.to.split("|");
   const t = docUpTarget({ f, x: sid, s, it });
   const vis = f === "rope" || !(docVisOf(x) === "Public" || docMgr(p)) ? "Private" : DOC_VIS.includes(d.vis) ? d.vis : "Private";
-  t.list.push({ id: uid("dc"), fid: fl.id, n: fl.n, mb: fl.mb, by: myId(), at: now(), docVis: vis, ref: { from: x.key, by: myId() } });
+  t.list.push({ id: uid("dc"), fid: fl.id, n: fl.n, mb: fl.mb, by: myId(), at: now(), ...docAudVals(vis), ref: { from: x.key, by: myId() } });
   sysMsg(t.x, me().name + " filed “" + fl.n + "” (v" + fl.ver + ") here by reference" + (t.o ? " — " + ({ ms: "milestone", tk: "task", dc: "decision" }[s]) + " “" + t.o.t + "”" : ""));
   audit("Document filed by reference", fl.id, fl.n + " v" + fl.ver + " → " + tgt[1] + " · " + vis);
   UI.modal = null;
@@ -1404,9 +1540,9 @@ function docShareBtnFor(rec) {
 const docShareWho = (p, d) =>
   d.f === "rope"
     ? "Members of this Rope Team"
-    : projVis(p) === "Public"
-      ? "Everyone in " + ctxName(p.ctx) + " who can open Documents"
-      : "The project team";
+    : docAudOf(d) === "Organization" // JF-64: the file's own audience decides, not the project's publication
+      ? "Everyone in " + ctxName(p.ctx) + " who can open Documents (Organization)"
+      : "The project team (Project)";
 A.docShare = (d) => {
   const p = byId("projects", d.id);
   const x = docFind(p, d.k);
@@ -1485,94 +1621,257 @@ A.docDl = (d) => {
 };
 A.docZip = (d) => {
   const p = byId("projects", d.id);
-  const pub = docPublic(p);
-  if (!pub.length)
+  if (!docPublic(p).length)
     return toast("This project has no Public files yet.", "warn");
-  docZipSave(
-    p,
-    pub,
-    "Project visibility: " + projVis(p),
-    "Public documents downloaded as ZIP",
+  A.expOpen({ k: "docs", id: p.id }); // JF-63: preview, reason and access check before the ZIP is generated
+};
+// ---------- JF-63 (CAP-15 / CAP-20; extends BF-22): export preview, manifest and access-checked generation ----------
+// Applies to the project-files ZIPs (Documents: the team's Public files; Public Projects: the released version) and
+// to the Repository record export.
+// 1. Preview: what is included (object ID, version, provenance), what is left out and why, which fields are left
+//    out, and a required reason. Files the exporter may not open are only counted, never named.
+// 2. Generation: access and authorisation are checked again at that moment and the set is rebuilt; if it changed
+//    since the preview, the preview is shown again instead of exporting.
+// 3. Manifest: MANIFEST.txt and MANIFEST.xlsx in the ZIP: export ID, scope, audience, release and version,
+//    exporter, role, programme, time and reason, then one row per object (included or left out, and why).
+// 4. Log: audited with the export ID, who, role, programme, when, why and the counts.
+// The file is generated in the browser after the access check; expiring download links are a production backend item.
+const EXP_KIND = { docs: "Project documents — files shared with the Project or Organization", pub: "Public Projects — released version", rec: "Repository record" };
+const EXP_ACCESS = "Access and authorisation checked when the export was generated. Expiring download links are a production item.";
+const expSpace = (id) => byId("circles", id) || byId("rooms", id) || byId("ropes", id);
+// Builds what an export would contain, for the person asking, now. { deny } when they may not export it.
+function expBuild(k, id) {
+  if (k === "docs") {
+    const p = byId("projects", id);
+    if (!docCanOpen(p)) return { deny: "only people who can open this project export its Public files" };
+    const all = docIndex(p).filter((d) => docVisOf(d) === "Public" || (d.h && d.h.docVis === "Public"));
+    const seen = all.filter((d) => docSees(p, d));
+    const rows = seen.map((d) => ({
+      inc: !d.lock,
+      why: d.lock || "",
+      obj: d.fid ? "File " + d.fid : d.key,
+      name: d.n,
+      ver: "v" + (d.ver || 1),
+      prov: ["audience: " + docAudOf(d), d.src, "shared by " + P(d.by).name, d.at ? fmt(d.at) : "", d.ev ? "evidence rules apply" : "release readiness: " + (pcBlock(d) || "ready")].filter(Boolean).join(" · "),
+      folder: docPath(p, d).join(" / "),
+      mb: d.mb,
+      x: d,
+    }));
+    return {
+      p,
+      k,
+      title: p.title,
+      obj: "Project " + p.id,
+      aud: "Per file: Project (the project team) or Organization (the programme's Documents users)",
+      rel: "Current versions (not a release)",
+      rows,
+      hidden: all.length - seen.length,
+      fields: {
+        inc: ["Object ID", "Name", "Version", "Audience", "Folder", "Source", "Sharer", "Date", "Size", "Release readiness"],
+        exc: [["Files you cannot open", "not named; only their number is shown"]],
+      },
+    };
+  }
+  if (k === "pub") {
+    const p = byId("projects", id);
+    if (!pubPublished(p)) return { deny: "this project is not public" };
+    const rel = pubRel(p);
+    const s = pubRelSnap(p);
+    const shown = new Map(pubDocs(p).map((d) => [d.key, d]));
+    const rows = s.files.map((f) => {
+      const d = shown.get(f.key);
+      return {
+        inc: !!d,
+        why: d ? "" : "No longer shown publicly: consent withdrawn, made Private or removed since the release",
+        obj: "File " + (f.fid || f.key),
+        name: f.n,
+        ver: "v" + f.ver,
+        prov: ["release " + rel.id + " (" + verLbl(rel) + ")", "shared by " + P(f.by).name, f.at ? fmt(f.at) : "", f.ctl && f.ctl.redacted ? "redacted version" : ""].filter(Boolean).join(" · "),
+        folder: d ? docPath(p, d).join(" / ") : "",
+        mb: f.mb,
+        x: d,
+      };
+    });
+    return {
+      p,
+      k,
+      title: s.title,
+      obj: "Project " + p.id,
+      aud: rel.aud,
+      rel: "Release " + rel.id + " · " + verLbl(rel) + " · purpose: " + rel.purpose,
+      rows,
+      hidden: 0,
+      fields: {
+        inc: ["Object ID", "Name", "Version (as released)", "Folder", "Release", "Sharer", "Date", "Size"],
+        exc: [["Consent decisions and declarations of individual files", "team-only; the Release record lists the consent references"]],
+      },
+    };
+  }
+  if (k === "rec") {
+    const x = byId("records", id);
+    if (!x || !repoSees(x)) return { deny: "only people who can see this record export it" };
+    const full = x.owner === myId() || role() === "A";
+    const noConsent = /missing/i.test(x.consent || "");
+    const contentOk = !noConsent && (x.sens !== "High" || full);
+    // a linked space is named only to its members; a linked project only to people who can open it
+    const linked = x.linked.filter((l) => {
+      const pr = byId("projects", l);
+      if (pr) return role() === "A" || pr.owner === myId() || docCanOpen(pr);
+      const o = expSpace(l);
+      return o && (memberOf(o) || role() === "A");
+    });
+    const hiddenLinks = x.linked.length - linked.length;
+    const fields = [
+      ["Record ID", x.id],
+      ["Title", x.title],
+      ["Type", x.kind],
+      ["Date", x.date],
+      ["Owner", P(x.owner).name],
+      ["Linked to", linked.map(cName).join(", ") || "—"],
+      ["Sensitivity", x.sens],
+      ["Visibility", x.vis],
+      ["Consent", x.consent],
+      ["Retention", x.retention],
+      ["Review", x.review],
+      ["State", x.state],
+      ["Version", "v" + (x.ver || 1)],
+      ["Version history", (x.versions || [{ ver: 1, note: "Original" }]).map((v) => "v" + v.ver + " " + v.note).join("; ")],
+      ["Tags", x.tags || ""],
+      ["Size", docSize(x.sizeMB)],
+    ];
+    const exc = [];
+    if (hiddenLinks) exc.push(["Linked spaces you are not a member of", hiddenLinks + " not named"]);
+    if (!contentOk) exc.push(["Record content", noConsent ? "recording consent is missing for at least one participant, so broader sharing is blocked" : "high-sensitivity content is exported only by its owner or an Organization Admin"]);
+    return {
+      x,
+      k,
+      title: x.title,
+      obj: "Record " + x.id,
+      aud: "You (" + roleName(roleId()) + ")",
+      rel: "Record version v" + (x.ver || 1),
+      rows: [
+        { inc: true, why: "", obj: "Record " + x.id, name: "Metadata (authorised fields)", ver: "v" + (x.ver || 1), prov: [x.kind, "owner " + P(x.owner).name, fmt(x.date)].join(" · "), folder: "", mb: null, meta: true },
+        { inc: contentOk, why: contentOk ? "" : exc[exc.length - 1][1], obj: "Record " + x.id, name: "Record content", ver: "v" + (x.ver || 1), prov: x.kind, folder: "", mb: x.sizeMB, content: true },
+      ],
+      recFields: fields,
+      hidden: 0,
+      fields: { inc: fields.map((f) => f[0]), exc },
+    };
+  }
+  return { deny: "unknown export" };
+}
+// What would be exported, as one string, to detect a change between preview and generation.
+const expSig = (b) => JSON.stringify([b.rows.map((r) => [r.obj, r.ver, r.inc]), b.hidden, b.fields.exc.map((f) => f[0])]);
+A.expOpen = (d) => {
+  const b = expBuild(d.k, d.id);
+  if (b.deny) return deny(b.deny);
+  clearF("expx");
+  if (d.why) UI.form.expx = { why: d.why };
+  const inc = b.rows.filter((r) => r.inc);
+  const exc = b.rows.filter((r) => !r.inc);
+  UI.dvMenu = null;
+  modal(
+    "Export preview",
+    () =>
+      `<form data-f="expx" class="col" style="gap:14px" novalidate><input type="hidden" name="k" value="${h(d.k)}"><input type="hidden" name="id" value="${h(d.id)}"><input type="hidden" name="sig" value="${h(expSig(b))}">${d.changed ? banner("warn", "What would be exported changed since the preview", "Access or content changed. Review the list again before exporting.") : ""}${dl([
+        ["Export", h(EXP_KIND[d.k])],
+        ["Object", h(b.obj) + " · " + h(b.title)],
+        ["Version", h(b.rel)],
+        ["Audience", h(b.aud)],
+      ])}<div class="field"><span class="lbl">Included (${inc.length})</span>${inc.length ? `<div class="exp-tbl" role="table"><div class="exp-r exp-h" role="row"><span role="columnheader">Object</span><span role="columnheader">Name</span><span role="columnheader">Version</span><span role="columnheader">Provenance</span></div>${inc.map((r) => `<div class="exp-r" role="row"><span role="cell">${h(r.obj)}</span><span role="cell"><b>${h(r.name)}</b>${r.folder ? `<span class="cap"> · ${h(r.folder)}</span>` : ""}</span><span role="cell">${h(r.ver)}</span><span role="cell" class="cap">${h(r.prov)}</span></div>`).join("")}</div>` : '<p class="cap">Nothing can be exported.</p>'}</div>${exc.length || b.hidden ? `<div class="field"><span class="lbl">Left out (${exc.length + b.hidden})</span><ul class="pub-cons">${exc.map((r) => `<li><b>${h(r.name)}</b> (${h(r.obj)}): ${h(r.why)}</li>`).join("")}${b.hidden ? `<li>${b.hidden} file${b.hidden === 1 ? "" : "s"} you cannot open (not named)</li>` : ""}</ul></div>` : ""}<div class="field"><span class="lbl">Fields</span><span class="cap">Included: ${b.fields.inc.map(h).join(", ")}.${b.fields.exc.length ? " Left out: " + b.fields.exc.map(([f, why]) => h(f) + " (" + h(why) + ")").join("; ") + "." : ""}</span></div>${fi("expx", "why", "Why are you exporting this?", { type: "textarea", rows: 2, max: 300, req: true, ph: "e.g. Sharing the public survey results with the ward council", help: "Recorded in the manifest and the audit log." })}<p class="cap">The ZIP holds the included items with MANIFEST.txt and MANIFEST.xlsx. ${EXP_ACCESS}</p><div class="actions">${B("Cancel", "closeM")}<button class="btn btn-p" type="submit" ${inc.length ? "" : "disabled"}>${ic("download", 14)}Generate export</button></div></form>`,
+    true,
   );
 };
-// One ZIP of the given rows, in their folders, with a manifest. Used by Documents and by Public Projects.
-function docZipSave(p, pub, scope, auditLabel) {
+F.expx = (d) => {
+  if (!validate("expx", d, { why: [["req", "Say why you are exporting this."], ["min", 10]] })) return render();
+  // the access check and the contents are worked out again at generation time
+  const b = expBuild(d.k, d.id);
+  if (b.deny) return deny(b.deny);
+  if (expSig(b) !== d.sig) return A.expOpen({ k: d.k, id: d.id, why: d.why, changed: true });
+  const why = d.why.trim();
+  const exId = uid("ex");
+  const t = now();
   const enc = new TextEncoder();
-  const root = zipSafe(p.title);
+  const root = zipSafe(b.title);
   const used = new Set();
   const uniq = (path) => {
     let q = path;
     let i = 2;
-    while (used.has(q.toLowerCase()))
-      q = path.replace(/(\.[^./]+)?$/, (m) => " (" + i++ + ")" + m);
+    while (used.has(q.toLowerCase())) q = path.replace(/(\.[^./]+)?$/, (m) => " (" + i++ + ")" + m);
     used.add(q.toLowerCase());
     return q;
   };
-  toast(
-    "Preparing the ZIP of " +
-      pub.length +
-      " Public file" +
-      (pub.length > 1 ? "s" : "") +
-      "…",
-  );
-  Promise.all(
-    pub.map((x) =>
-      docBlob(p, x).then(([b, n]) =>
-        b.arrayBuffer().then((buf) => ({ x, n, data: new Uint8Array(buf) })),
-      ),
-    ),
-  )
-    .then((items) => {
-      const files = items.map(({ x, n, data }) => {
-        const path = uniq(
-          [root, ...docPath(p, x).map(zipSafe), zipSafe(n)].join("/"),
-        );
-        return { path, data, x, ph: n !== x.n };
-      });
-      const ph = files.filter((f) => f.ph).length;
-      const manifest = [
-        "PHOENIX Documents — Public files of “" + p.title + "”",
-        "Programme: " + ctxName(p.ctx) + " · " + scope,
-        "Downloaded by " + me().name + " on " + fmt(now().slice(0, 16)),
-        "",
-        ...files.map((f) =>
-          [
-            f.path.slice(root.length + 1),
-            f.x.src,
-            "shared by " +
-              P(f.x.by).name +
-              (f.x.at ? " on " + fmt(f.x.at) : ""),
-            docSize(f.x.mb) + (f.ph ? " (placeholder)" : ""),
-          ].join(" · "),
-        ),
-        "",
-        ph
-          ? ph +
-            " file" +
-            (ph > 1 ? "s are" : " is") +
-            " a placeholder (.txt): the prototype keeps only their name and size. Files uploaded in Documents are included as uploaded."
-          : "Every file is included as uploaded.",
-        "Private files are not included.",
-      ].join("\r\n");
-      files.push({ path: root + "/MANIFEST.txt", data: enc.encode(manifest) });
-      docSave(zipBlob(files), root + " - public files.zip");
-      audit(auditLabel, p.id, pub.length + " files");
-      save();
-      toast(
-        "Downloaded " +
-          pub.length +
-          " Public file" +
-          (pub.length > 1 ? "s" : "") +
-          " as one ZIP.",
-      );
-      render();
-    })
-    .catch(() =>
-      toast(
-        "The ZIP could not be prepared in this browser. Try again, or download the files one by one.",
-        "err",
-      ),
+  const inc = b.rows.filter((r) => r.inc);
+  UI.modal = null;
+  clearF("expx");
+  toast("Preparing the export…");
+  const parts = inc.map((r) => {
+    if (b.k === "rec") {
+      if (r.meta) return Promise.resolve({ r, path: root + "/record-metadata.txt", data: enc.encode(b.recFields.map(([k, v]) => k + ": " + v).join("\r\n")) });
+      return Promise.resolve({ r, path: root + "/record-content.txt", data: enc.encode(["PHOENIX Repository — " + b.title, "The prototype keeps this record's metadata only; its content would be here.", "Size on record: " + docSize(b.x.sizeMB)].join("\r\n")) });
+    }
+    return docBlob(b.p, r.x, b.k === "pub" ? r.x.pinVer : undefined).then(([blob, n]) =>
+      blob.arrayBuffer().then((buf) => ({ r, ph: n !== r.x.n, path: uniq([root, ...docPath(b.p, r.x).map(zipSafe), zipSafe(n)].join("/")), data: new Uint8Array(buf) })),
     );
+  });
+  Promise.all(parts)
+    .then((files) => {
+      const pathOf = new Map(files.map((f) => [f.r, f.path.slice(root.length + 1)]));
+      const head_ = [
+        ["Export ID", exId],
+        ["Export", EXP_KIND[b.k]],
+        ["Object", b.obj + " · " + b.title],
+        ["Version", b.rel],
+        ["Audience", b.aud],
+        ["Exported by", me().name + " (" + roleName(roleId()) + ")"],
+        ["Programme", ctxName(ctxId())],
+        ["Generated", t],
+        ["Reason", why],
+        ["Access", EXP_ACCESS],
+        ["Fields included", b.fields.inc.join(", ")],
+        ["Fields left out", b.fields.exc.map(([f, w]) => f + " (" + w + ")").join("; ") || "None"],
+      ];
+      const cols = ["Status", "Object ID", "Name", "Version", "Provenance", "Path in ZIP", "Size", "Why left out"];
+      const rows = [
+        ...b.rows.map((r) => [r.inc ? "Included" : "Left out", r.obj, r.name, r.ver, r.prov, r.inc ? pathOf.get(r) || "" : "", docSize(r.mb), r.why]),
+        ...(b.hidden ? [["Left out", "—", b.hidden + " file(s) you cannot open (not named)", "", "", "", "", "not authorised for you"]] : []),
+      ];
+      const txt = ["PHOENIX export manifest", ...head_.map(([k, v]) => k + ": " + v), "", cols.join(" | "), ...rows.map((r) => r.join(" | "))].join("\r\n");
+      const sheets = [{ name: "Manifest", rows: [...head_, [], cols, ...rows] }];
+      if (b.k === "rec") sheets.push({ name: "Record fields", rows: [["Field", "Value"], ...b.recFields] });
+      return xlsxBlob(sheets)
+        .arrayBuffer()
+        .then((xl) => {
+          const out = [...files.map((f) => ({ path: f.path, data: f.data })), { path: root + "/MANIFEST.txt", data: enc.encode(txt) }, { path: root + "/MANIFEST.xlsx", data: new Uint8Array(xl) }];
+          docSave(zipBlob(out), root + " - export " + exId + ".zip");
+          audit("Export generated", exId, [EXP_KIND[b.k], b.obj, b.rel, "by " + me().name + " (" + roleName(roleId()) + ", " + ctxName(ctxId()) + ")", "reason: " + why, inc.length + " included", b.rows.length - inc.length + b.hidden + " left out", "fields left out: " + (b.fields.exc.map((f) => f[0]).join(", ") || "none")].join(" · "));
+          save();
+          toast("Export " + exId + " generated: " + inc.length + " included, with its manifest.");
+          render();
+        });
+    })
+    .catch(() => toast("The export could not be prepared in this browser. Try again.", "err"));
+};
+// A minimal .xlsx (Office Open XML) workbook: one sheet per entry, text cells only. sheets: [{ name, rows: [[...]] }]
+function xlsxBlob(sheets) {
+  const enc = new TextEncoder();
+  const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+  const col = (i) => {
+    let s = "";
+    for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+    return s;
+  };
+  const X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const NS = "http://schemas.openxmlformats.org";
+  const sheet = (rows) => `${X}<worksheet xmlns="${NS}/spreadsheetml/2006/main"><sheetData>${rows.map((r, ri) => `<row r="${ri + 1}">${r.map((c, ci) => `<c r="${col(ci)}${ri + 1}" t="inlineStr"><is><t xml:space="preserve">${esc(c)}</t></is></c>`).join("")}</row>`).join("")}</sheetData></worksheet>`;
+  const parts = [
+    ["[Content_Types].xml", `${X}<Types xmlns="${NS}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`],
+    ["_rels/.rels", `${X}<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="rId1" Type="${NS}/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ["xl/workbook.xml", `${X}<workbook xmlns="${NS}/spreadsheetml/2006/main" xmlns:r="${NS}/officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${esc(s.name.slice(0, 31))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `${X}<Relationships xmlns="${NS}/package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="${NS}/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>`],
+    ...sheets.map((s, i) => [`xl/worksheets/sheet${i + 1}.xml`, sheet(s.rows)]),
+  ];
+  return zipBlob(parts.map(([path, x]) => ({ path, data: enc.encode(x) })));
 }
 
 // ---- data: project visibility, and the demo files for the seeded project (runs once, from migrate())
@@ -1704,7 +2003,7 @@ function docFilesLine(x, files, o) {
       (open && docVisOf({ h: f }) === "Public"),
   );
   if (!list.length && !open) return "";
-  return `<div class="field doc-line"><span class="lbl">Files</span>${list.length ? `<span class="doc-line-l">${list.map((f) => `<span class="att">${ic(docIcon(f.n), 14)}${h(f.n)} ${docVisPill(docVisOf({ h: f }))}</span>`).join("")}</span>` : '<span class="cap">None uploaded yet</span>'}${open ? L(ic("folder", 14) + "Open folder in Documents", "documents", { id: p.id, f: "room", s: o.s, it: o.it }, "lnk doc-line-a") : ""}</div>`;
+  return `<div class="field doc-line"><span class="lbl">Files</span>${list.length ? `<span class="doc-line-l">${list.map((f) => `<span class="att">${ic(docIcon(f.n), 14)}${h(f.n)} ${docVisPill(docVisOf({ h: f }), docAudOf({ h: f }))}</span>`).join("")}</span>` : '<span class="cap">None uploaded yet</span>'}${open ? L(ic("folder", 14) + "Open folder in Documents", "documents", { id: p.id, f: "room", s: o.s, it: o.it }, "lnk doc-line-a") : ""}</div>`;
 }
 
 // ---- documents attached when a Circle, Rope Team or Action Room is created. They are stored on the new room, so
@@ -1718,11 +2017,9 @@ function docCreateField(f, kind) {
       : fi(f, "docVis", "Visibility", {
           type: "select",
           opts: [
-            ["Private", "Private — the people of this room"],
-            [
-              "Public",
-              "Public — shared with the project team, and in Public Projects if published",
-            ],
+            ["Private", "Space — the people of this room"],
+            ["Project", "Project — the project team"],
+            ["Organization", "Organization — everyone in the programme who can open Documents"],
           ],
           help: "You can change each file later in Documents.",
         })
@@ -1747,7 +2044,7 @@ function docAttach(list, files, vis, pid) {
     mb: +(x.size / 1048576).toFixed(2),
     by: myId(),
     at: now(),
-    docVis: v,
+    ...docAudVals(v),
     blob: true,
     ...(pid ? { project: pid } : {}),
   }));

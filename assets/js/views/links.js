@@ -488,7 +488,7 @@ function lrGate(x, toId) {
   const cross = from !== to;
   const aud = cross ? 'Public showcase' : 'Organisation report';
   if (x.state !== 'Released' || !(x.cleared || []).some(c => c.aud === aud))
-    return { ok: false, aud, cross, why: cross ? 'the receiving space belongs to another organisation (' + orgName(to) + '); this Harvest is not released to the Public showcase audience' : 'this Harvest is not released to the Organisation report audience' };
+    return { ok: false, aud, cross, why: cross ? 'the receiving space belongs to another organisation (' + orgName(to) + '); this Harvest is not released to ' + hvAudLbl('Public showcase') : 'this Harvest is not released to ' + hvAudLbl('Organisation report') };
   if (cross && !(tenantScope(from, 'xorg') && tenantScope(to, 'xorg') && progScope(hvCtx(x), 'xorg') && progScope(t.ctx, 'xorg')))
     return { ok: false, aud, cross, why: 'cross-organisation sharing is not allowed between ' + orgName(from) + ' and ' + orgName(to) };
   return { ok: true, aud, cross };
@@ -551,7 +551,7 @@ function lrHvCard(x) {
     'Only released learning is reused, only in a space whose audience the release covers, and only by reference. It never starts a project or a new cycle by itself.',
     (rows || '<p class="cap">Not reused anywhere yet.</p>') +
       (sug.length ? `<div class="col" style="gap:6px;margin-top:8px">${aiTag('AI suggestion · advisory — a person decides')}${sug.map(([k, o]) => `<div class="row wrap" style="gap:6px"><span class="cap">Could help ${OBJ_LABEL(k)} · ${h(o.name)}</span>${B('Review this suggestion', 'lrNew', { hv: x.id, to: o.id, ai: 1 })}</div>`).join('')}</div>` : '') +
-      (!rel ? '<p class="cap">Release it to an audience first: same organisation needs “Organisation report”, another organisation needs “Public showcase”.</p>' : ''),
+      (!rel ? '<p class="cap">Release it to an audience first: same organisation needs “' + h(hvAudLbl('Organisation report')) + '”, another organisation needs “' + h(hvAudLbl('Public showcase')) + '”.</p>' : ''),
     rel && can ? B(ic('link', 14) + 'Reuse in another space', 'lrNew', { hv: x.id }) : '',
   );
 }
